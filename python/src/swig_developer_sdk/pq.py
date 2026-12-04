@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import struct
-from typing import Callable
+from collections.abc import Callable
 
 FALCON512_DOMAIN = b"swig-falcon512-v1"
 WINTERNITZ_DOMAIN = b"swig-winternitz-v1"

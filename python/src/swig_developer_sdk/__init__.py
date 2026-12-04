@@ -1,5 +1,5 @@
-from .client import SwigClient, SwigServerClient
 from . import pq
+from .client import SwigClient, SwigServerClient
 from .common import (
     DEFAULT_BACKEND_URL,
     Amount,
@@ -222,6 +222,7 @@ from .yields import (
 )
 
 __all__ = [
+    "pq",
     "DEFAULT_BACKEND_URL",
     "DEFAULT_ONE_BUSINESS_URL",
     "AddRoleAction",
