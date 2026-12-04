@@ -1,4 +1,5 @@
 from .client import SwigClient, SwigServerClient
+from . import pq
 from .common import (
     DEFAULT_BACKEND_URL,
     Amount,

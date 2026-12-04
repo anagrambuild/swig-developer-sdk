@@ -9,6 +9,7 @@ mod config;
 mod http;
 mod participants;
 mod paymaster;
+pub mod pq;
 mod ramp;
 mod signing;
 mod types;
