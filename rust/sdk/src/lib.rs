@@ -6,14 +6,18 @@ pub use wallet::{
 
 mod api;
 mod config;
+pub mod falcon512;
 mod http;
+pub mod mldsa44;
 mod participants;
 mod paymaster;
 mod ramp;
 mod signing;
 mod types;
 mod wallet;
+pub mod winternitz;
 pub mod x402;
+pub mod xmss;
 
 pub use x402::{PrepareX402PaymentArgs, PrepareX402PaymentError, X402PaymentPreparation};
 
