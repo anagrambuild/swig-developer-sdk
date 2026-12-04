@@ -1,4 +1,4 @@
-from . import pq
+from . import falcon512, mldsa44, winternitz, xmss
 from .client import SwigClient, SwigServerClient
 from .common import (
     DEFAULT_BACKEND_URL,
@@ -414,11 +414,14 @@ __all__ = [
     "create_secp256r1_passkey_signing_fn",
     "create_swig_proxy_handler",
     "create_x402_payment",
-    "pq",
+    "falcon512",
+    "mldsa44",
     "redirect_to_one_business_grant_access",
     "secp256r1_der_to_raw_signature",
     "sign_prepared_swig_transaction",
     "sign_prepared_swig_transactions",
     "sign_prepared_transaction",
     "sign_prepared_transaction_with_signer",
+    "winternitz",
+    "xmss",
 ]
