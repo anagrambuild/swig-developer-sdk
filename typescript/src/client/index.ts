@@ -2,7 +2,6 @@ import type { PreparedTransaction } from '../types/index.js';
 
 export { createSecp256k1EvmSigningFn } from '../evm/index.js';
 export { createSecp256r1PasskeySigningFn } from '../passkeys/index.js';
-export * from './pq.js';
 export type {
   CreateSecp256k1EvmSigningFnOptions,
   Eip1193Provider,
@@ -20,6 +19,7 @@ export type {
   X402PreparationResult,
 } from '../types/index.js';
 export { createX402Payment } from '../x402/index.js';
+export * from './pq.js';
 export {
   signPreparedSwigTransaction,
   signPreparedSwigTransactions,

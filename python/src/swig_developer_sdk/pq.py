@@ -1,4 +1,4 @@
-"""Post-quantum authority digest and payload builders (Falcon-512, Winternitz, XMSS, ML-DSA-44)."""
+"""Post-quantum authority digest and payload builders."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def pq_signing_digest(
     current_slot: int,
     extra: bytes = b"",
 ) -> bytes:
-    """Computes SHA-256(domain || role_id_le || data_payload || serialized_accounts || slot_le || extra)."""
+    """Computes SHA-256 over domain, role_id_le, payload, accounts, slot_le, extra."""
     h = hashlib.sha256()
     h.update(domain)
     h.update(struct.pack("<I", role_id))
@@ -77,7 +77,9 @@ def build_winternitz_authority_payload(
     sign_fn: PqSignFn,
 ) -> bytes:
     if len(next_public_key) != WINTERNITZ_PUBKEY_LEN:
-        raise ValueError(f"Invalid Winternitz next_public_key length: {len(next_public_key)}")
+        raise ValueError(
+            f"Invalid Winternitz next_public_key length: {len(next_public_key)}"
+        )
     digest = pq_signing_digest(
         domain=WINTERNITZ_DOMAIN,
         role_id=role_id,

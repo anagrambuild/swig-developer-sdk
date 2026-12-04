@@ -55,7 +55,10 @@ export async function pqSigningDigest(params: {
     u64Le(params.currentSlot),
     params.extra ?? new Uint8Array(0),
   ]);
-  const digest = await crypto.subtle.digest('SHA-256', preimage);
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    preimage as BufferSource,
+  );
   return new Uint8Array(digest);
 }
 
@@ -81,7 +84,11 @@ export async function buildFalcon512AuthorityPayload(params: {
   }
   const padded = new Uint8Array(FALCON512_SIG_MAX_LEN);
   padded.set(sig, 0);
-  return concatBytes([u64Le(params.currentSlot), u32Le(params.counter), padded]);
+  return concatBytes([
+    u64Le(params.currentSlot),
+    u32Le(params.counter),
+    padded,
+  ]);
 }
 
 export async function buildWinternitzAuthorityPayload(params: {
@@ -93,7 +100,9 @@ export async function buildWinternitzAuthorityPayload(params: {
   sign: PqSignFn;
 }): Promise<Uint8Array> {
   if (params.nextPublicKey.length !== WINTERNITZ_PUBKEY_LEN) {
-    throw new Error(`Invalid Winternitz nextPublicKey length: ${params.nextPublicKey.length}`);
+    throw new Error(
+      `Invalid Winternitz nextPublicKey length: ${params.nextPublicKey.length}`,
+    );
   }
   const digest = await pqSigningDigest({
     domain: WINTERNITZ_DOMAIN,
