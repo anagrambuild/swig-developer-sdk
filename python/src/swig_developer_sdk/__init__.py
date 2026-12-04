@@ -222,7 +222,6 @@ from .yields import (
 )
 
 __all__ = [
-    "pq",
     "DEFAULT_BACKEND_URL",
     "DEFAULT_ONE_BUSINESS_URL",
     "AddRoleAction",
@@ -415,6 +414,7 @@ __all__ = [
     "create_secp256r1_passkey_signing_fn",
     "create_swig_proxy_handler",
     "create_x402_payment",
+    "pq",
     "redirect_to_one_business_grant_access",
     "secp256r1_der_to_raw_signature",
     "sign_prepared_swig_transaction",
