@@ -449,6 +449,7 @@ export class TradingDesk {
           ? 'Approve revocation in Phantom.'
           : 'Ready to submit.',
       createdAt: Date.now(),
+      lastValidBlockHeight: blockhash.lastValidBlockHeight,
       order,
     };
     // Simulate the real deployed Swig program. A rejected simulation is never
@@ -495,6 +496,26 @@ export class TradingDesk {
       throw new Error('Connect your project with Swig MCP before trading.');
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
+    if (command.status === 'sign' && !signedTransaction) {
+      const unsigned = VersionedTransaction.deserialize(
+        Buffer.from(command.transaction, 'base64'),
+      );
+      if (
+        !(
+          await this.rpc.isBlockhashValid(unsigned.message.recentBlockhash, {
+            commitment: 'confirmed',
+          })
+        ).value
+      ) {
+        command = {
+          ...command,
+          status: 'rejected',
+          message:
+            'Approval expired before submission. Prepare revocation again.',
+        };
+        saveCommand(this.state, command);
+      }
+    }
     if (command.status === 'sign' && signedTransaction) {
       const original = VersionedTransaction.deserialize(
         Buffer.from(command.transaction, 'base64'),
@@ -578,6 +599,26 @@ export class TradingDesk {
             : 'Confirmed on Devnet.',
         };
         saveCommand(this.state, command);
+      } else if (!status && command.lastValidBlockHeight !== undefined) {
+        // The finalized chain has passed the transaction lifetime. Recheck the
+        // full signature history after that boundary before releasing the job.
+        const height = await this.rpc.getBlockHeight('finalized');
+        if (height > command.lastValidBlockHeight) {
+          const finalStatus = (
+            await this.rpc.getSignatureStatuses([command.signature], {
+              searchTransactionHistory: true,
+            })
+          ).value[0];
+          if (!finalStatus) {
+            command = {
+              ...command,
+              status: 'rejected',
+              message:
+                'Transaction expired without landing. No trade was confirmed; prepare a new action.',
+            };
+            saveCommand(this.state, command);
+          }
+        }
       }
     }
     return command;

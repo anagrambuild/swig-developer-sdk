@@ -1,4 +1,4 @@
-import { Connection, Keypair } from '@solana/web3.js';
+import { Keypair } from '@solana/web3.js';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { agents } from '../src/assets';
 import { SwigClient } from '@swig-wallet/developer-sdk';
@@ -10,6 +10,7 @@ import {
   decodeMarket,
 } from '../server/market';
 import { validateMarketPolicy } from '../server/policy';
+import { connectDevnet } from '../server/devnet';
 import { PublicKey } from '@solana/web3.js';
 import deployment from '../deployment.json';
 
@@ -41,15 +42,7 @@ if (process.env.SWIG_API_KEY) {
   const project = await client.getProjectSummary({ network: 'devnet' });
   const programId = process.env.MARKET_PROGRAM_ID || deployment.programId;
   const program = new PublicKey(programId);
-  const rpc = new Connection(
-    process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com',
-    {
-      commitment: 'confirmed',
-      disableRetryOnRateLimit: true,
-      fetch: (url, options) =>
-        fetch(url, { ...options, signal: AbortSignal.timeout(20_000) }),
-    },
-  );
+  const rpc = connectDevnet();
   if ((await rpc.getGenesisHash()) !== DEVNET_GENESIS)
     throw new Error('This workshop requires Solana Devnet.');
   const location = marketAddresses(program);

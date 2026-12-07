@@ -9,6 +9,7 @@ export const commandSchema = z.object({
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),
   transaction: z.string(),
   signature: z.string().optional(),
+  lastValidBlockHeight: z.number().int().positive().optional(),
   message: z.string(),
   limitRejected: z.boolean().optional(),
   createdAt: z.number(),

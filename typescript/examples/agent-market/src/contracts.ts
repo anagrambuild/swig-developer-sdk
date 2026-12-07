@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Wallet pages run under a CSP that disallows dynamic code generation.
+z.config({ jitless: true });
+
 const amount = z.string().regex(/^\d+$/);
 export const configSchema = z.object({
   configured: z.boolean(),

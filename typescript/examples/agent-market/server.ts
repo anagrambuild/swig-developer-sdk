@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
-import { Connection, Keypair, PublicKey } from '@solana/web3.js';
+import { Keypair, PublicKey } from '@solana/web3.js';
 import { SwigClient, SwigDeveloperSdkError } from '@swig-wallet/developer-sdk';
 import bs58 from 'bs58';
 import express, {
@@ -21,7 +21,8 @@ import {
 import { DemoState } from './server/state';
 import { advanceReservedWalletSetup } from '@swig-wallet/developer-sdk/onboarding';
 import { TradingDesk } from './server/desk';
-import { getCommand } from './server/commands';
+import { connectDevnet } from './server/devnet';
+import { getCommand, saveCommand } from './server/commands';
 import { DEVNET_GENESIS, marketAddresses } from './server/market';
 import { agents } from './src/assets';
 import deployment from './deployment.json';
@@ -95,15 +96,7 @@ if (
     'The project API key does not match SWIG_PROJECT_ID. Reconnect the local credential helper.',
   );
 }
-const connection = new Connection(
-  process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com',
-  {
-    commitment: 'confirmed',
-    disableRetryOnRateLimit: true,
-    fetch: (url, options) =>
-      fetch(url, { ...options, signal: AbortSignal.timeout(20_000) }),
-  },
-);
+const connection = connectDevnet();
 if ((await connection.getGenesisHash()) !== DEVNET_GENESIS)
   throw new Error('Use a Solana Devnet RPC for this app.');
 const desk = new TradingDesk(swig, connection, program, state, keys);
@@ -185,6 +178,10 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
   if (req.path.startsWith('/api/')) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'GET' && req.headers.origin !== origin) {
@@ -376,6 +373,33 @@ app.post('/api/agents/action', async (req, res) => {
   } finally {
     desk.busy.delete(lock);
   }
+});
+
+app.post('/api/commands/cancel', (req, res) => {
+  const owner = sessionOwner(req);
+  const { id } = z.object({ id: z.string().uuid() }).strict().parse(req.body);
+  const command = getCommand(state, owner, id);
+  if (!command) throw new AppError(404, 'NOT_FOUND', 'Transaction not found.');
+  if (desk.busy.has(`${owner}:${command.agent}`))
+    throw new AppError(
+      409,
+      'IN_PROGRESS',
+      'Wait for the current action to finish.',
+    );
+  if (command.status !== 'sign')
+    throw new AppError(
+      409,
+      'ALREADY_SUBMITTED',
+      'Only an unsigned owner approval can be canceled. Resume submitted transactions.',
+    );
+  const canceled = {
+    ...command,
+    status: 'rejected' as const,
+    message:
+      'Owner approval canceled before submission. The agent remains paused.',
+  };
+  saveCommand(state, canceled);
+  res.json(canceled);
 });
 
 app.post('/api/commands/advance', async (req, res) => {

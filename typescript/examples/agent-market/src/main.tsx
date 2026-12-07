@@ -7,47 +7,25 @@ import { createRoot } from 'react-dom/client';
 import { z } from 'zod';
 import { agents, assets } from './assets';
 import {
-  challengeSchema,
-  commandSchema,
   configSchema,
-  deskSchema,
-  flowSchema,
-  loginSchema,
   type Command,
   type Desk,
   type WalletFlow,
 } from './contracts';
 import { percent, play } from './format';
+import {
+  fetchDesk,
+  fetchConfig,
+  logout,
+  challengeOwner,
+  authenticateOwner,
+  advanceCommand,
+  prepareAction,
+  advanceWallet,
+  pauseAgent,
+  cancelApproval,
+} from './api';
 import './style.css';
-
-async function request(
-  path: string,
-  body?: Record<string, unknown>,
-  owner?: string | null,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(owner ? { 'X-Swig-Owner': owner } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-      : AbortSignal.timeout(30_000),
-  });
-  const data: unknown = await response.json();
-  if (!response.ok) {
-    const failure = z.object({ message: z.string() }).safeParse(data);
-    throw new Error(
-      failure.success
-        ? failure.data.message
-        : `Request failed (${response.status}). Resume your saved action.`,
-    );
-  }
-  return data;
-}
 
 function MarketChart({ history }: { history: Desk['market']['history'] }) {
   if (history.length < 2)
@@ -106,17 +84,15 @@ function App() {
 
   async function refresh(signal?: AbortSignal) {
     const current = generation.current;
-    const next = deskSchema.parse(
-      await request('/api/desk', undefined, undefined, signal),
-    );
+    const next = await fetchDesk(signal);
     if (generation.current === current && !signal?.aborted) setDesk(next);
     return next;
   }
 
   useEffect(() => {
     const controller = new AbortController();
-    void request('/api/config', undefined, undefined, controller.signal)
-      .then((data) => setConfig(configSchema.parse(data)))
+    void fetchConfig(controller.signal)
+      .then(setConfig)
       .catch((reason) => {
         if (!controller.signal.aborted) setError(String(reason));
       });
@@ -148,7 +124,7 @@ function App() {
       failedSetups.current = {};
       stop.current = true;
       setDesk(null);
-      void request('/api/auth/logout', {}).catch(() =>
+      void logout().catch(() =>
         setError('Reload to end the previous session before reconnecting.'),
       );
     };
@@ -165,15 +141,17 @@ function App() {
   }, [phantom]);
 
   async function signIn() {
+    if (phantom.readyState !== 'Installed')
+      throw new Error(
+        'Install the Phantom browser extension, then reload this page.',
+      );
     await phantom.connect();
     const publicKey = phantom.publicKey?.toBase58();
     if (!publicKey) throw new Error('Connect a Phantom account to continue.');
     if (owner.current === publicKey && desk?.owner === publicKey)
       return publicKey;
     const current = generation.current;
-    const challenge = challengeSchema.parse(
-      await request('/api/auth/challenge', { publicKey }),
-    );
+    const challenge = await challengeOwner(publicKey);
     const signature = await phantom.signMessage(
       new TextEncoder().encode(challenge.message),
     );
@@ -182,9 +160,7 @@ function App() {
       phantom.publicKey?.toBase58() !== publicKey
     )
       throw new Error('Phantom account changed. Reconnect before continuing.');
-    const session = loginSchema.parse(
-      await request('/api/auth/session', { signature: bs58.encode(signature) }),
-    );
+    const session = await authenticateOwner(bs58.encode(signature));
     if (generation.current !== current || session.owner !== publicKey)
       throw new Error('Sign-in account mismatch.');
     owner.current = publicKey;
@@ -221,15 +197,10 @@ function App() {
         throw new Error(
           'Account changed. Reconnect to resume the saved transaction.',
         );
-      command = commandSchema.parse(
-        await request(
-          '/api/commands/advance',
-          {
-            id: command.id,
-            ...(signedTransaction ? { signedTransaction } : {}),
-          },
-          expectedOwner,
-        ),
+      command = await advanceCommand(
+        expectedOwner,
+        command.id,
+        signedTransaction,
       );
     }
     throw new Error(
@@ -243,9 +214,7 @@ function App() {
     expectedOwner: string,
   ) {
     return finishCommand(
-      commandSchema.parse(
-        await request('/api/agents/action', { agent, kind }, expectedOwner),
-      ),
+      await prepareAction(expectedOwner, agent, kind),
       expectedOwner,
     );
   }
@@ -259,7 +228,7 @@ function App() {
       await action();
     } catch (reason) {
       setError(
-        reason instanceof Error
+        reason instanceof Error && reason.message
           ? reason.message
           : 'The action could not complete. Resume its saved transaction.',
       );
@@ -298,16 +267,11 @@ function App() {
         if (owner.current !== expectedOwner)
           throw new Error('Account changed. Reconnect to resume activation.');
         const retryFailedSignature = failedSetups.current[agent.id];
-        flow = flowSchema.parse(
-          await request(
-            '/api/wallet/advance',
-            {
-              agent: agent.id,
-              ...(signedTransaction ? { signedTransaction } : {}),
-              ...(retryFailedSignature ? { retryFailedSignature } : {}),
-            },
-            expectedOwner,
-          ),
+        flow = await advanceWallet(
+          expectedOwner,
+          agent.id,
+          signedTransaction,
+          retryFailedSignature,
         );
         delete failedSetups.current[agent.id];
         if (flow.owner !== expectedOwner)
@@ -380,17 +344,14 @@ function App() {
 
   async function pauseAll() {
     stop.current = true;
-    const expectedOwner = owner.current;
-    if (!expectedOwner) return;
+    const expectedOwner = owner.current ?? desk?.owner;
+    if (!expectedOwner) {
+      setError('Connect Phantom before pausing agents.');
+      return;
+    }
     try {
       await Promise.all(
-        agents.map((agent) =>
-          request(
-            '/api/agents/pause',
-            { agent: agent.id, paused: true },
-            expectedOwner,
-          ),
-        ),
+        agents.map((agent) => pauseAgent(expectedOwner, agent.id, true)),
       );
       await refresh();
       setNotice(
@@ -440,7 +401,7 @@ function App() {
               className="quiet"
               onClick={() =>
                 void run(async () => {
-                  await request('/api/auth/logout', {});
+                  await logout();
                   owner.current = null;
                   generation.current += 1;
                   setDesk(null);
@@ -777,12 +738,9 @@ function App() {
                         onClick={() =>
                           void run(async () => {
                             const account = await signIn();
-                            const command = commandSchema.parse(
-                              await request(
-                                '/api/commands/advance',
-                                { id: pending.id },
-                                account,
-                              ),
+                            const command = await advanceCommand(
+                              account,
+                              pending.id,
                             );
                             await finishCommand(command, account);
                           })
@@ -818,10 +776,10 @@ function App() {
                             onClick={() =>
                               void run(async () => {
                                 const account = await signIn();
-                                await request(
-                                  '/api/agents/pause',
-                                  { agent: agent.id, paused: !vault.paused },
+                                await pauseAgent(
                                   account,
+                                  agent.id,
+                                  !vault.paused,
                                 );
                                 await refresh();
                               })
@@ -842,6 +800,24 @@ function App() {
                           </button>
                         </>
                       )
+                    )}
+                    {pending?.status === 'sign' && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            const account = await signIn();
+                            const canceled = await cancelApproval(
+                              account,
+                              pending.id,
+                            );
+                            setNotice(canceled.message);
+                            await refresh();
+                          })
+                        }
+                      >
+                        Cancel approval
+                      </button>
                     )}
                     {vault?.state === 'unfunded' && (
                       <button

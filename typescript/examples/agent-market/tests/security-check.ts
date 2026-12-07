@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { createPrivateKey, randomUUID, sign } from 'node:crypto';
 import { test } from 'node:test';
-import { Connection, Keypair } from '@solana/web3.js';
+import {
+  Connection,
+  Keypair,
+  TransactionMessage,
+  VersionedTransaction,
+  SystemProgram,
+} from '@solana/web3.js';
 import { SwigClient } from '@swig-wallet/developer-sdk';
 import { z } from 'zod';
 import bs58 from 'bs58';
@@ -166,11 +172,11 @@ test('trade wire bytes match the Rust Borsh fixture', () => {
   const instruction = tradeInstruction(
     Keypair.generate().publicKey,
     Keypair.generate().publicKey,
-    { asset: 3, buy: true, quantity: 2n, limit: 25_000_000n, nonce: 7n },
+    { asset: 9, buy: true, quantity: 2n, limit: 20_000_000n, nonce: 3n },
   );
   assert.equal(
     instruction.data.toString('hex'),
-    '020301020000000000000040787d01000000000700000000000000',
+    '0209010200000000000000002d3101000000000300000000000000',
   );
   assert.equal(instruction.keys.length, 6);
   assert.equal(instruction.keys[0]?.isSigner, true);
@@ -220,4 +226,178 @@ test('permission readback accepts either action order and rejects broader or wro
   const partiallySpent = Actions.from(raw, 2);
   assert.equal(allowance(partiallySpent, mint, 100n + WINDOW), 25_000_000n);
   assert.equal(allowance(partiallySpent, mint, 101n + WINDOW), AGENT_BUDGET);
+});
+
+test('dropped transactions stay pending while valid and release only after finalized expiry and a second history lookup', async () => {
+  const state = new DemoState(':memory:');
+  let height = 90;
+  let queries = 0;
+  let lateConfirmation = false;
+  const rpc = new Connection('http://localhost:8899', {
+    fetch: async (_url, init) => {
+      const { id, method, params } = z
+        .object({
+          id: z.union([z.string(), z.number()]),
+          method: z.string(),
+          params: z.array(z.unknown()),
+        })
+        .parse(JSON.parse(z.string().parse(init?.body)));
+      let result: unknown;
+      if (method === 'getGenesisHash') result = DEVNET_GENESIS;
+      else if (method === 'getBlockHeight') {
+        assert.deepEqual(params, [{ commitment: 'finalized' }]);
+        result = height;
+      } else if (method === 'getSignatureStatuses') {
+        queries++;
+        assert.deepEqual(params[1], { searchTransactionHistory: true });
+        result = {
+          context: { slot: 1 },
+          value: [
+            lateConfirmation && queries % 2 === 0
+              ? {
+                  slot: 1,
+                  confirmations: 1,
+                  err: null,
+                  confirmationStatus: 'confirmed',
+                }
+              : null,
+          ],
+        };
+      } else throw new Error('Unexpected RPC method ' + method);
+      return Response.json({ jsonrpc: '2.0', id, result });
+    },
+  });
+  const client = new SwigClient({
+    apiKey: 'test-only',
+    fetch: async () => {
+      throw new Error('Must never resubmit a confirm checkpoint');
+    },
+  });
+  const desk = new TradingDesk(
+    client,
+    rpc,
+    Keypair.generate().publicKey,
+    state,
+    [],
+  );
+  const command: Command = {
+    id: randomUUID(),
+    owner: 'alice',
+    agent: 0,
+    kind: 'trade',
+    status: 'confirm',
+    signature: bs58.encode(new Uint8Array(64)),
+    transaction: 'durable-bytes',
+    lastValidBlockHeight: 100,
+    message: 'pending',
+    createdAt: 1,
+  };
+  saveCommand(state, command);
+  assert.deepEqual(await desk.advance(command), command);
+  height = 100;
+  assert.deepEqual(await desk.advance(command), command);
+  assert.equal(queries, 2);
+  height = 101;
+  queries = 0;
+  lateConfirmation = true;
+  assert.equal((await desk.advance(command)).status, 'confirm');
+  assert.equal(queries, 2);
+  lateConfirmation = false;
+  queries = 0;
+  assert.equal((await desk.advance(command)).status, 'rejected');
+  assert.equal(queries, 2);
+  assert.equal(
+    getCommand(state, 'alice', command.id)?.transaction,
+    command.transaction,
+  );
+  state.db.close();
+});
+
+test('abandoned owner approvals expire without requiring a signature, and altered signed messages remain rejected', async () => {
+  const state = new DemoState(':memory:');
+  const owner = Keypair.generate();
+  const payer = Keypair.generate();
+  const original = new VersionedTransaction(
+    new TransactionMessage({
+      payerKey: payer.publicKey,
+      recentBlockhash: Keypair.generate().publicKey.toBase58(),
+      instructions: [
+        SystemProgram.transfer({
+          fromPubkey: owner.publicKey,
+          toPubkey: payer.publicKey,
+          lamports: 0,
+        }),
+      ],
+    }).compileToV0Message(),
+  );
+  const altered = new VersionedTransaction(
+    new TransactionMessage({
+      payerKey: payer.publicKey,
+      recentBlockhash: original.message.recentBlockhash,
+      instructions: [
+        SystemProgram.transfer({
+          fromPubkey: owner.publicKey,
+          toPubkey: payer.publicKey,
+          lamports: 1,
+        }),
+      ],
+    }).compileToV0Message(),
+  );
+  altered.sign([owner]);
+  let valid = true;
+  const rpc = new Connection('http://localhost:8899', {
+    fetch: async (_url, init) => {
+      const { id, method } = z
+        .object({
+          id: z.union([z.string(), z.number()]),
+          method: z.enum(['getGenesisHash', 'isBlockhashValid']),
+        })
+        .parse(JSON.parse(z.string().parse(init?.body)));
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result:
+          method === 'getGenesisHash'
+            ? DEVNET_GENESIS
+            : { context: { slot: 1 }, value: valid },
+      });
+    },
+  });
+  const client = new SwigClient({
+    apiKey: 'test-only',
+    fetch: async () => {
+      throw new Error('Must not submit without matching current approval');
+    },
+  });
+  const desk = new TradingDesk(
+    client,
+    rpc,
+    Keypair.generate().publicKey,
+    state,
+    [],
+  );
+  const command: Command = {
+    id: randomUUID(),
+    owner: owner.publicKey.toBase58(),
+    agent: 0,
+    kind: 'revoke',
+    status: 'sign',
+    transaction: Buffer.from(original.serialize()).toString('base64'),
+    message: 'approve',
+    createdAt: 1,
+  };
+  saveCommand(state, command);
+  assert.deepEqual(await desk.advance(command), command);
+  await assert.rejects(
+    desk.advance(command, Buffer.from(altered.serialize()).toString('base64')),
+    /does not match/,
+  );
+  assert.deepEqual(getCommand(state, command.owner, command.id), command);
+  valid = false;
+  assert.equal((await desk.advance(command)).status, 'rejected');
+  assert.equal(
+    getCommand(state, command.owner, command.id)?.signature,
+    undefined,
+  );
+  state.db.close();
 });

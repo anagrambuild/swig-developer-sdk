@@ -1053,10 +1053,16 @@ footer a {
   display: none;
 }
 .intro.is-live {
-  margin-bottom: 24px;
+  margin-bottom: 16px;
+}
+.intro.is-live .value-summary > p:not(.eyebrow) {
+  margin: 5px 0 10px;
+}
+.intro.is-live .eyebrow {
+  margin-bottom: 6px;
 }
 .intro.is-live .big-value {
-  font-size: 43px;
+  font-size: 36px;
 }
 
 .topbar {
@@ -1100,7 +1106,7 @@ h1 {
   font-size: 10px;
 }
 .market-chart {
-  height: 80px;
+  height: 60px;
 }
 .section-heading {
   padding: 16px 20px;
