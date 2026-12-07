@@ -13,28 +13,15 @@ export const configSchema = z.object({
 });
 export const challengeSchema = z.object({ message: z.string() });
 export const loginSchema = z.object({ owner: z.string() });
-export const flowSchema = z.object({
-  state: z.enum([
-    'reserved',
-    'creating',
-    'awaiting-approval',
-    'adding-agent',
-    'verifying',
-    'ready',
-    'failed',
-  ]),
-  walletAddress: z.string(),
-  configAddress: z.string(),
-  owner: z.string(),
-  agentPublicKey: z.string(),
-  failedSignature: z.string().optional(),
-  transaction: z.string().optional(),
+export const walletSchema = z.object({
+  wallet: z.string(),
+  config: z.string(),
 });
-export type WalletFlow = z.infer<typeof flowSchema>;
+export const walletsSchema = z.object({ wallets: z.array(walletSchema) });
 const activitySchema = z.object({
   id: z.string(),
   agent: z.number().int().min(0).max(2),
-  kind: z.enum(['join', 'trade', 'probe', 'revoke']),
+  kind: z.enum(['grant', 'join', 'trade', 'probe', 'revoke']),
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),
   message: z.string(),
   limitRejected: z.boolean().optional(),
@@ -72,19 +59,23 @@ export const deskSchema = z.object({
       }),
     ),
   }),
-  vaults: z
+  wallet: walletSchema
+    .extend({
+      cash: amount,
+      sol: amount,
+      shares: z.array(amount).length(10).nullable(),
+    })
+    .nullable(),
+  agents: z
     .array(
       z.object({
         id: z.number(),
         publicKey: z.string(),
         paused: z.boolean(),
         state: z.enum(['inactive', 'unfunded', 'ready', 'revoked']),
-        wallet: z.string().nullable(),
-        config: z.string().nullable(),
-        cash: amount.nullable(),
-        sol: amount.nullable(),
-        shares: z.array(amount).length(10).nullable(),
+        roleId: z.number().nullable(),
         remaining: amount.nullable(),
+        trades: z.number().int().nonnegative(),
       }),
     )
     .length(3),

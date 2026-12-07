@@ -86,6 +86,8 @@ test('old pending commands remain resumable and cannot cross owners', () => {
     owner: 'alice',
     agent: 2,
     kind: 'trade',
+    wallet: 'funds-a',
+    config: 'config-a',
     status: 'submit',
     transaction: 'same-signed-payload',
     message: 'pending',
@@ -144,11 +146,14 @@ test('uncertain sponsorship retries exactly the durable payload and idempotency 
     owner: 'alice',
     agent: 0,
     kind: 'trade',
+    wallet: 'funds-a',
+    config: 'config-a',
     status: 'submit',
     transaction: Buffer.from('exact-signed-transaction').toString('base64'),
     message: 'submitting',
     createdAt: Date.now(),
   };
+  state.selectWallet(command.owner, { wallet: 'funds-a', config: 'config-a' });
   saveCommand(state, command);
   await assert.rejects(desk.advance(command));
   const saved = getCommand(state, 'alice', command.id);
@@ -288,6 +293,8 @@ test('dropped transactions stay pending while valid and release only after final
     owner: 'alice',
     agent: 0,
     kind: 'trade',
+    wallet: 'funds-a',
+    config: 'config-a',
     status: 'confirm',
     signature: bs58.encode(new Uint8Array(64)),
     transaction: 'durable-bytes',
@@ -295,6 +302,7 @@ test('dropped transactions stay pending while valid and release only after final
     message: 'pending',
     createdAt: 1,
   };
+  state.selectWallet(command.owner, { wallet: 'funds-a', config: 'config-a' });
   saveCommand(state, command);
   assert.deepEqual(await desk.advance(command), command);
   height = 100;
@@ -384,11 +392,14 @@ test('abandoned owner approvals expire without requiring a signature, and altere
     owner: owner.publicKey.toBase58(),
     agent: 0,
     kind: 'revoke',
+    wallet: 'funds-a',
+    config: 'config-a',
     status: 'sign',
     transaction: Buffer.from(original.serialize()).toString('base64'),
     message: 'approve',
     createdAt: 1,
   };
+  state.selectWallet(command.owner, { wallet: 'funds-a', config: 'config-a' });
   saveCommand(state, command);
   assert.deepEqual(await desk.advance(command), command);
   await assert.rejects(
@@ -405,43 +416,28 @@ test('abandoned owner approvals expire without requiring a signature, and altere
   state.db.close();
 });
 
-test('activation checkpoints preserve blockhash expiry evidence through a database restart', () => {
+test('wallet selection survives restart and stays isolated by owner', () => {
   const directory = mkdtempSync(join(tmpdir(), 'swig-market-state-'));
   const path = join(directory, 'state.sqlite');
   let state = new DemoState(path);
-  for (const operation of ['create', 'agent'] as const) {
-    for (const kind of ['submit', 'confirm'] as const) {
-      const attempt = {
-        network: 'devnet' as const,
-        owner: 'owner',
-        agent: 'agent',
-        policyId: 'policy',
-        permissions: [],
-        walletAddress: 'wallet',
-        swigConfigAddress: 'config',
-        salt: '00'.repeat(32),
-        step:
-          kind === 'submit'
-            ? {
-                kind,
-                operation,
-                transaction: 'bytes',
-                idempotencyKey: 'same-key',
-                lifetime: { blockhash: 'hash', observedSlot: 123 },
-              }
-            : {
-                kind,
-                operation,
-                signature: 'receipt',
-                lifetime: { blockhash: 'hash', observedSlot: 123 },
-              },
-      };
-      state.saveAttempt(0, attempt);
-      state.db.close();
-      state = new DemoState(path);
-      assert.deepEqual(state.getAttempt('owner', 0), attempt);
-    }
-  }
+  state.selectWallet('alice', { wallet: 'funds-a', config: 'config-a' });
+  state.selectWallet('bob', { wallet: 'funds-b', config: 'config-b' });
+  state.db.close();
+  state = new DemoState(path);
+  assert.deepEqual(state.selectedWallet('alice'), {
+    wallet: 'funds-a',
+    config: 'config-a',
+  });
+  assert.deepEqual(state.selectedWallet('bob'), {
+    wallet: 'funds-b',
+    config: 'config-b',
+  });
+  assert.equal(state.selectedWallet('eve'), null);
+  state.selectWallet('alice', { wallet: 'funds-c', config: 'config-c' });
+  assert.deepEqual(state.selectedWallet('bob'), {
+    wallet: 'funds-b',
+    config: 'config-b',
+  });
   state.db.close();
   rmSync(directory, { recursive: true });
 });

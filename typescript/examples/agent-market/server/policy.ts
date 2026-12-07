@@ -1,20 +1,9 @@
-import type { WalletTemplate } from '@swig-wallet/developer-sdk';
+import type { RoleTemplate } from '@swig-wallet/developer-sdk';
 import { AGENT_BUDGET, WINDOW } from './market';
 
-export function validateMarketPolicy(
-  template: WalletTemplate,
-  mint: string,
-): void {
-  const role = template.additionalRoles[0];
+export function validateMarketPolicy(role: RoleTemplate, mint: string): void {
   if (
-    template.initialRole.keySource !== 'atCreation' ||
-    template.initialRole.permissions.length !== 1 ||
-    template.initialRole.permissions[0]?.type !== 'all' ||
-    template.additionalRoles.length !== 1 ||
-    !role ||
     role.keySource !== 'atCreation' ||
-    template.rentClaimer ||
-    template.recovery ||
     role.permissions.length !== 2 ||
     !role.permissions.some((permission) => permission.type === 'programAll') ||
     !role.permissions.some(
@@ -26,7 +15,7 @@ export function validateMarketPolicy(
     )
   ) {
     throw new Error(
-      'Use the workshop policy: owner control, and an agent with 250 PLAY per 216000-slot window. No SOL allowance.',
+      'Use an agent role policy with 250 PLAY per 216000-slot window and program execution. No SOL allowance or authority management.',
     );
   }
 }

@@ -62,11 +62,11 @@ if (process.env.SWIG_API_KEY) {
     );
   decodeMarket(board.data);
   const mint = location.mint.toBase58();
-  const selected = process.env.SWIG_WALLET_TEMPLATE_ID
-    ? await client.walletTemplates.get(process.env.SWIG_WALLET_TEMPLATE_ID)
+  const selected = process.env.SWIG_ROLE_TEMPLATE_ID
+    ? await client.roleTemplates.get(process.env.SWIG_ROLE_TEMPLATE_ID)
     : null;
   if (selected) validateMarketPolicy(selected, mint);
-  const templates = selected ? [selected] : await client.walletTemplates.list();
+  const templates = selected ? [selected] : await client.roleTemplates.list();
   const existing = templates.find((template) => {
     try {
       validateMarketPolicy(template, mint);
@@ -77,10 +77,6 @@ if (process.env.SWIG_API_KEY) {
   });
   let policyId = existing?.id;
   if (!policyId) {
-    const ownerRole = await client.roleTemplates.create({
-      name: 'Practice market owner',
-      permissions: [{ type: 'all' }],
-    });
     const agentRole = await client.roleTemplates.create({
       name: 'Practice agent · 250 PLAY',
       permissions: [
@@ -93,14 +89,7 @@ if (process.env.SWIG_API_KEY) {
         },
       ],
     });
-    const policy = await client.walletTemplates.create({
-      name: 'Devnet Practice Market',
-      description:
-        'Owner control and a scoped agent: 250 fictional PLAY per 216000 slots (approximately 24 hours). Any program within this token limit; no SOL spending or authority management.',
-      initialRoleTemplateId: ownerRole.roleTemplateId,
-      additionalRoleTemplateIds: [agentRole.roleTemplateId],
-    });
-    policyId = policy.walletTemplateId;
+    policyId = agentRole.roleTemplateId;
   }
   await writeFile(
     '.local/project.json',
