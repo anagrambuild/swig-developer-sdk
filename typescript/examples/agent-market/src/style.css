@@ -52,6 +52,7 @@ a {
   text-decoration: none;
 }
 button:focus-visible,
+input:focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: 3px solid #aa98ec;
@@ -120,6 +121,62 @@ button:hover:not(:disabled) {
   padding: 10px 0 10px 15px;
   margin-left: 9px;
   border-left: 1px solid var(--line);
+}
+.wallet-connection {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px;
+  margin: 24px 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.wallet-connection h3 {
+  margin: 0 0 8px;
+}
+.wallet-connection p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.wallet-connection a {
+  font-size: 13px;
+  color: var(--purple);
+}
+.wallet-connection .text-button {
+  display: block;
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--purple);
+  font-size: 13px;
+}
+.wallet-connection form {
+  flex: 1 1 320px;
+  max-width: 620px;
+  min-width: 0;
+}
+.wallet-connection label {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.wallet-connection form > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wallet-connection input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font: 11px JetBrains;
 }
 main {
   max-width: 1440px;

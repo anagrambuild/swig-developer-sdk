@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
@@ -14,21 +13,13 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import {
-  startReservedWalletSetup,
-  type ReservedWalletSetup,
-} from '@swig-wallet/developer-sdk/onboarding';
 import { DemoState } from './server/state';
-import { advanceReservedWalletSetup } from '@swig-wallet/developer-sdk/onboarding';
 import { TradingDesk } from './server/desk';
 import { connectDevnet } from './server/devnet';
 import { getCommand, saveCommand } from './server/commands';
-import { DEVNET_GENESIS, marketAddresses } from './server/market';
+import { DEVNET_GENESIS } from './server/market';
 import { agents } from './src/assets';
 import deployment from './deployment.json';
-
-import type { WalletFlow } from './src/contracts';
-import { validateMarketPolicy } from './server/policy';
 
 const origin = 'http://127.0.0.1:4175';
 const directory = join(process.cwd(), '.local');
@@ -70,7 +61,7 @@ try {
 const program = new PublicKey(
   process.env.MARKET_PROGRAM_ID || settings.programId,
 );
-const policyId = process.env.SWIG_WALLET_TEMPLATE_ID || settings.policyId;
+const policyId = process.env.SWIG_ROLE_TEMPLATE_ID || settings.policyId;
 const projectId = process.env.SWIG_PROJECT_ID || settings.projectId;
 const state = new DemoState(join(directory, projectId + '.sqlite'));
 const apiKey = process.env.SWIG_API_KEY;
@@ -99,13 +90,12 @@ if (
 const connection = connectDevnet();
 if ((await connection.getGenesisHash()) !== DEVNET_GENESIS)
   throw new Error('Use a Solana Devnet RPC for this app.');
-const desk = new TradingDesk(swig, connection, program, state, keys);
+const desk = new TradingDesk(swig, connection, program, state, keys, policyId);
 const app = express();
 app.disable('x-powered-by');
 const server = createServer(app);
 // A single local process owns both this listener and the database. Do not run
 // replicas without replacing this serialization with a shared job owner.
-const busyOwners = new Set<string>();
 
 class AppError extends Error {
   constructor(
@@ -141,33 +131,6 @@ function sessionOwner(request: Request): string {
       'The signed-in account changed. Reconnect Phantom before continuing.',
     );
   return owner;
-}
-
-function present(setup: ReservedWalletSetup): WalletFlow {
-  const step = setup.step;
-  const phase =
-    step.kind === 'failed'
-      ? 'failed'
-      : step.kind === 'ready'
-        ? 'ready'
-        : step.kind === 'verify'
-          ? 'verifying'
-          : step.kind === 'sign'
-            ? 'awaiting-approval'
-            : step.operation === 'agent'
-              ? 'adding-agent'
-              : step.kind === 'prepare'
-                ? 'reserved'
-                : 'creating';
-  return {
-    state: phase,
-    ...(step.kind === 'failed' ? { failedSignature: step.signature } : {}),
-    owner: setup.owner,
-    agentPublicKey: setup.agent,
-    walletAddress: setup.walletAddress,
-    configAddress: setup.swigConfigAddress,
-    ...(step.kind === 'sign' ? { transaction: step.transaction } : {}),
-  };
 }
 
 app.use((req, res, next) => {
@@ -248,89 +211,28 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/wallet/advance', async (req, res) => {
+app.get('/api/wallets', async (req, res) => {
   const owner = sessionOwner(req);
-  const body = z
-    .object({
-      agent: z.number().int().min(0).max(2),
-      signedTransaction: z.string().max(5000).optional(),
-      retryFailedSignature: z.string().max(100).optional(),
-    })
+  res.json({ wallets: await desk.discover(owner) });
+});
+
+app.post('/api/wallet/select', async (req, res) => {
+  const owner = sessionOwner(req);
+  const { config } = z
+    .object({ config: z.string().min(32).max(44) })
     .strict()
     .parse(req.body);
-  const agentKey = keys[body.agent]?.publicKey.toBase58();
-  if (!agentKey) throw new Error('Unknown agent.');
-  if (!swig || !policyId)
-    throw new AppError(
-      503,
-      'API_KEY_REQUIRED',
-      'Configure SWIG_API_KEY on the local server, then restart it. Start the server through swig-developer-mcp exec -- npm start.',
-    );
-  if (busyOwners.has(owner))
+  if (desk.busy.has(owner))
     throw new AppError(
       409,
       'IN_PROGRESS',
-      'This wallet is already being processed. Continue in a moment.',
+      'Wait for the wallet action to finish.',
     );
-  busyOwners.add(owner);
+  desk.busy.add(owner);
   try {
-    let attempt = state.getAttempt(owner, body.agent);
-    if (!attempt) {
-      if (body.signedTransaction || body.retryFailedSignature)
-        throw new AppError(
-          409,
-          'UNEXPECTED_SIGNATURE',
-          'Reconnect Phantom to begin.',
-        );
-      const template = await swig.walletTemplates.get(policyId);
-      validateMarketPolicy(template, marketAddresses(program).mint.toBase58());
-      attempt = await startReservedWalletSetup(swig, {
-        network: 'devnet',
-        owner,
-        agent: agentKey,
-        template,
-        salt: randomBytes(32),
-      });
-      state.saveAttempt(body.agent, attempt);
-    } else {
-      if (
-        attempt.owner !== owner ||
-        attempt.agent !== agentKey ||
-        attempt.policyId !== policyId
-      )
-        throw new AppError(
-          409,
-          'CONFIG_CHANGED',
-          'Restore the original app configuration before resuming.',
-        );
-      attempt = await advanceReservedWalletSetup(
-        swig,
-        connection,
-        attempt,
-        body.signedTransaction
-          ? { signedTransaction: body.signedTransaction }
-          : body.retryFailedSignature
-            ? { retryFailedSignature: body.retryFailedSignature }
-            : undefined,
-      );
-    }
-    state.saveAttempt(body.agent, attempt);
-    if (attempt.step.kind === 'submit') {
-      attempt = await advanceReservedWalletSetup(swig, connection, attempt);
-      state.saveAttempt(body.agent, attempt);
-    }
-    res.json(present(attempt));
-  } catch (error) {
-    const saved = state.getAttempt(owner, body.agent);
-    if (saved?.step.kind === 'submit')
-      throw new AppError(
-        503,
-        'SPONSORSHIP_UNCONFIRMED',
-        `The sponsorship outcome is unconfirmed. Resume to retry the same transaction. If it remains unavailable, reconcile request ${saved.step.idempotencyKey} before preparing another transaction.`,
-      );
-    throw error;
+    res.json(await desk.select(owner, config));
   } finally {
-    busyOwners.delete(owner);
+    desk.busy.delete(owner);
   }
 });
 
@@ -354,16 +256,16 @@ app.post('/api/agents/action', async (req, res) => {
   const body = z
     .object({
       agent: z.number().int().min(0).max(2),
-      kind: z.enum(['join', 'trade', 'probe', 'revoke']),
+      kind: z.enum(['grant', 'join', 'trade', 'probe', 'revoke']),
     })
     .strict()
     .parse(req.body);
-  const lock = `${owner}:${body.agent}`;
+  const lock = owner;
   if (desk.busy.has(lock))
     throw new AppError(
       409,
       'IN_PROGRESS',
-      'This agent is processing a transaction.',
+      'This wallet is processing a transaction.',
     );
   desk.busy.add(lock);
   try {
@@ -380,7 +282,7 @@ app.post('/api/commands/cancel', (req, res) => {
   const { id } = z.object({ id: z.string().uuid() }).strict().parse(req.body);
   const command = getCommand(state, owner, id);
   if (!command) throw new AppError(404, 'NOT_FOUND', 'Transaction not found.');
-  if (desk.busy.has(`${owner}:${command.agent}`))
+  if (desk.busy.has(owner))
     throw new AppError(
       409,
       'IN_PROGRESS',
@@ -395,8 +297,7 @@ app.post('/api/commands/cancel', (req, res) => {
   const canceled = {
     ...command,
     status: 'rejected' as const,
-    message:
-      'Owner approval canceled before submission. The agent remains paused.',
+    message: 'Owner approval canceled before submission.',
   };
   saveCommand(state, canceled);
   res.json(canceled);
@@ -418,12 +319,12 @@ app.post('/api/commands/advance', async (req, res) => {
       'NOT_FOUND',
       'This transaction does not belong to the signed-in owner.',
     );
-  const lock = `${owner}:${command.agent}`;
+  const lock = owner;
   if (desk.busy.has(lock))
     throw new AppError(
       409,
       'IN_PROGRESS',
-      'This agent is processing a transaction.',
+      'This wallet is processing a transaction.',
     );
   desk.busy.add(lock);
   try {

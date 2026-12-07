@@ -6,12 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { z } from 'zod';
 import { agents, assets } from './assets';
-import {
-  configSchema,
-  type Command,
-  type Desk,
-  type WalletFlow,
-} from './contracts';
+import { configSchema, type Command, type Desk } from './contracts';
 import { percent, play } from './format';
 import {
   fetchDesk,
@@ -21,7 +16,8 @@ import {
   authenticateOwner,
   advanceCommand,
   prepareAction,
-  advanceWallet,
+  discoverWallets,
+  selectWallet,
   pauseAgent,
   cancelApproval,
 } from './api';
@@ -79,7 +75,10 @@ function App() {
   const owner = useRef<string | null>(null);
   const generation = useRef(0);
   const stop = useRef(false);
-  const failedSetups = useRef<Record<number, string>>({});
+  const [walletConfig, setWalletConfig] = useState('');
+  const [knownWallets, setKnownWallets] = useState<
+    Array<{ wallet: string; config: string }>
+  >([]);
   const working = useRef(false);
 
   async function refresh(signal?: AbortSignal) {
@@ -121,7 +120,8 @@ function App() {
     const invalidate = () => {
       generation.current += 1;
       owner.current = null;
-      failedSetups.current = {};
+      setWalletConfig('');
+      setKnownWallets([]);
       stop.current = true;
       setDesk(null);
       void logout().catch(() =>
@@ -145,6 +145,7 @@ function App() {
       throw new Error(
         'Install the Phantom browser extension, then reload this page.',
       );
+    setNotice('Connecting to Phantom. Unlock the extension if prompted.');
     await phantom.connect();
     const publicKey = phantom.publicKey?.toBase58();
     if (!publicKey) throw new Error('Connect a Phantom account to continue.');
@@ -152,6 +153,7 @@ function App() {
       return publicKey;
     const current = generation.current;
     const challenge = await challengeOwner(publicKey);
+    setNotice('Approve the Devnet sign-in message in Phantom.');
     const signature = await phantom.signMessage(
       new TextEncoder().encode(challenge.message),
     );
@@ -164,8 +166,43 @@ function App() {
     if (generation.current !== current || session.owner !== publicKey)
       throw new Error('Sign-in account mismatch.');
     owner.current = publicKey;
-    await refresh();
+    const currentDesk = await refresh();
+    if (currentDesk.wallet) setWalletConfig(currentDesk.wallet.config);
+    else await scanWallets(publicKey);
     return publicKey;
+  }
+
+  async function scanWallets(publicKey: string) {
+    const current = generation.current;
+    const wallets = await discoverWallets(publicKey);
+    if (generation.current !== current || owner.current !== publicKey)
+      throw new Error('Phantom account changed. Reconnect before continuing.');
+    setKnownWallets(wallets);
+    const first = wallets[0];
+    if (first) {
+      await selectWallet(publicKey, first.config);
+      if (generation.current !== current || owner.current !== publicKey)
+        throw new Error(
+          'Phantom account changed. Reconnect before continuing.',
+        );
+      setWalletConfig(first.config);
+      await refresh();
+    }
+    setNotice(
+      first
+        ? 'Existing wallet connected. Add your agent roles when ready.'
+        : 'Open Pocket Swig to create or open your Devnet wallet, then re-scan here.',
+    );
+  }
+
+  async function resumeAction(command: Desk['activity'][number]) {
+    const account = await signIn();
+    if (command.config) {
+      await selectWallet(account, command.config);
+      setWalletConfig(command.config);
+      await refresh();
+    }
+    return finishCommand(await advanceCommand(account, command.id), account);
   }
 
   async function finishCommand(initial: Command, expectedOwner: string) {
@@ -183,7 +220,9 @@ function App() {
       let signedTransaction: string | undefined;
       if (command.status === 'sign') {
         setNotice(
-          'Approve removal of this agent in Phantom. Your vault stays yours.',
+          command.kind === 'grant'
+            ? 'Approve this agent role: 250 PLAY per 216,000 slots, any program within that allowance, no SOL spending or authority management.'
+            : 'Approve removal of this agent role in Phantom. Your wallet stays yours.',
         );
         const signed = await phantom.signTransaction(
           VersionedTransaction.deserialize(
@@ -246,64 +285,25 @@ function App() {
 
   async function activate() {
     const expectedOwner = await signIn();
+    if (!(await refresh()).wallet)
+      throw new Error(
+        'Open your Devnet wallet in Pocket Swig, then enter its configuration address here.',
+      );
     for (const agent of agents) {
-      const existing = (await refresh()).vaults[agent.id];
-      if (existing?.state === 'ready' || existing?.state === 'revoked')
-        continue;
-      let flow: WalletFlow | null = null;
-      for (let attempt = 0; attempt < 80; attempt += 1) {
-        if (owner.current !== expectedOwner)
-          throw new Error('Account changed. Reconnect to resume activation.');
-        setNotice(
-          `Agent ${agent.id + 1} of 3 · ${agent.name} · ${flow?.state === 'awaiting-approval' ? 'Approve the 250 PLAY allowance in Phantom.' : 'Setting up your Swig vault…'}`,
-        );
-        let signedTransaction: string | undefined;
-        if (flow?.transaction) {
-          const signed = await phantom.signTransaction(
-            VersionedTransaction.deserialize(
-              Buffer.from(flow.transaction, 'base64'),
-            ),
-          );
-          signedTransaction = Buffer.from(signed.serialize()).toString(
-            'base64',
-          );
-        }
-        if (owner.current !== expectedOwner)
-          throw new Error('Account changed. Reconnect to resume activation.');
-        const retryFailedSignature = failedSetups.current[agent.id];
-        flow = await advanceWallet(
-          expectedOwner,
-          agent.id,
-          signedTransaction,
-          retryFailedSignature,
-        );
-        delete failedSetups.current[agent.id];
-        if (flow.owner !== expectedOwner)
-          throw new Error('Wallet owner mismatch.');
-        if (flow.state === 'failed') {
-          if (flow.failedSignature)
-            failedSetups.current[agent.id] = flow.failedSignature;
-          throw new Error(
-            `${agent.name}'s activation transaction failed. Click Activate to retry that confirmed failure.`,
-          );
-        }
-        if (flow.state === 'ready') break;
-        await new Promise((resolve) => setTimeout(resolve, 800));
-      }
-      if (flow?.state !== 'ready')
-        throw new Error(
-          'Activation is still pending. Click Activate to resume.',
-        );
-      const current = await refresh();
-      if (current.vaults[agent.id]?.state === 'unfunded')
-        await act(agent.id, 'join', expectedOwner);
+      const existing = (await refresh()).agents[agent.id];
+      if (existing?.state !== 'inactive') continue;
+      setNotice(
+        `Role ${agent.id + 1} of 3 · ${agent.name} · Approve the 250 PLAY policy in Phantom.`,
+      );
+      const result = await act(agent.id, 'grant', expectedOwner);
+      if (result.status !== 'confirmed') throw new Error(result.message);
     }
-    const activated = await refresh();
-    const count = activated.vaults.filter(
-      (vault) => vault.state === 'ready',
-    ).length;
+    const current = await refresh();
+    const active = current.agents.find((agent) => agent.state === 'unfunded');
+    if (active) await act(active.id, 'join', expectedOwner);
+    await refresh();
     setNotice(
-      `${count} agents are ready. Each activated vault received 1,000 PLAY.`,
+      'Your agent roles share one wallet and one portfolio. Each has its own 250 PLAY policy limit.',
     );
   }
 
@@ -316,7 +316,7 @@ function App() {
         `Swarm round ${round} of 6. Agents are choosing their next trades.`,
       );
       const current = await refresh();
-      const active = current.vaults.filter(
+      const active = current.agents.filter(
         (vault) =>
           vault.state === 'ready' &&
           !vault.paused &&
@@ -326,23 +326,19 @@ function App() {
         throw new Error(
           'Activate or resume an agent with remaining allowance first.',
         );
-      const results = await Promise.allSettled(
-        active.map((vault) => act(vault.id, 'trade', expectedOwner)),
-      );
-      const failed = results.find((result) => result.status === 'rejected');
-      if (failed?.status === 'rejected') throw failed.reason;
-      if (
-        results.some(
-          (result) =>
-            result.status === 'fulfilled' && result.value.status === 'rejected',
-        )
-      )
-        break;
+      for (const agent of active) {
+        if (stop.current) break;
+        setNotice(
+          `Round ${round} of 6 · ${agents[agent.id]?.name} is trading from the shared wallet.`,
+        );
+        const result = await act(agent.id, 'trade', expectedOwner);
+        if (result.status === 'rejected') throw new Error(result.message);
+      }
     }
     setNotice(
       stop.current
         ? 'Paused. Trades already in progress may still finish.'
-        : 'Swarm run finished. Inspect each vault and its remaining allowance.',
+        : 'Swarm run finished. Inspect the shared portfolio and each role’s remaining allowance.',
     );
   }
 
@@ -369,23 +365,19 @@ function App() {
   }
 
   const initialized =
-    desk?.vaults.filter((vault) => vault.shares !== null) ?? [];
-  const totalValue = initialized.reduce(
-    (sum, vault) =>
-      sum +
-      BigInt(vault.cash ?? '0') +
-      (vault.shares ?? []).reduce(
-        (value, shares, i) =>
-          value + BigInt(shares) * BigInt(desk?.market.prices[i] ?? '0'),
-        0n,
-      ),
-    0n,
-  );
-  const pnl = totalValue - BigInt(initialized.length) * 1_000_000_000n;
-  const ready = desk?.vaults.some((vault) => vault.state === 'ready') ?? false;
+    desk?.wallet?.shares !== null && desk?.wallet?.shares !== undefined;
+  const totalValue =
+    BigInt(desk?.wallet?.cash ?? '0') +
+    (desk?.wallet?.shares ?? []).reduce(
+      (value, shares, i) =>
+        value + BigInt(shares) * BigInt(desk?.market.prices[i] ?? '0'),
+      0n,
+    );
+  const pnl = totalValue - 1_000_000_000n;
+  const ready = desk?.agents.some((agent) => agent.state === 'ready') ?? false;
   const allActivated =
-    desk?.vaults.every(
-      (vault) => vault.state === 'ready' || vault.state === 'revoked',
+    desk?.agents.every(
+      (agent) => agent.state === 'ready' || agent.state === 'revoked',
     ) ?? false;
 
   return (
@@ -432,7 +424,7 @@ function App() {
         </div>
       </header>
       <main>
-        <section className={`intro ${initialized.length ? 'is-live' : ''}`}>
+        <section className={`intro ${initialized ? 'is-live' : ''}`}>
           <div>
             <p className="eyebrow">THE SWIG AGENT WORKSHOP</p>
             <h1>
@@ -441,32 +433,28 @@ function App() {
               <span>You set the limits.</span>
             </h1>
             <p className="intro-copy">
-              Ten fictional shares. Three independent agents.
+              One wallet. Three policy-scoped agents.
               <br />
               One market that reacts to every trade.
             </p>
           </div>
           <div className="value-summary">
             <p className="eyebrow">
-              YOUR SWARM VALUE <span>PLAY</span>
+              SHARED WALLET VALUE <span>PLAY</span>
             </p>
             <div className="big-value">
-              {initialized.length ? play(totalValue) : '—'}
+              {initialized ? play(totalValue) : '—'}
             </div>
             <p
               className={
-                !initialized.length
-                  ? 'muted'
-                  : pnl < 0n
-                    ? 'negative'
-                    : 'positive'
+                !initialized ? 'muted' : pnl < 0n ? 'negative' : 'positive'
               }
             >
-              {initialized.length
+              {initialized
                 ? `${pnl >= 0n ? '+' : ''}${play(pnl)} PLAY`
-                : 'Activate your agents to begin'}{' '}
+                : 'Connect your Swig wallet to begin'}{' '}
               <span className="muted">
-                {initialized.length ? 'since activation' : ''}
+                {initialized ? 'vs. the 1,000 PLAY practice grant' : ''}
               </span>
             </p>
             <div className="simulation-label">
@@ -490,6 +478,91 @@ function App() {
             </a>
           </aside>
         )}
+        {desk?.owner && (
+          <section
+            className="wallet-connection"
+            aria-label="Shared Swig wallet"
+          >
+            <div>
+              <h3>
+                {desk.wallet
+                  ? 'Your shared wallet'
+                  : 'Connect your Swig wallet'}
+              </h3>
+              <p>
+                {desk.wallet
+                  ? `${play(BigInt(desk.wallet.cash))} PLAY cash · one shared portfolio`
+                  : 'Reuse your Devnet wallet from Pocket Swig. No new wallet is created here.'}
+              </p>
+              <a
+                href={`https://dashboard.onswig.com/pocket/index.html?network=devnet${desk.wallet ? `&wallet=${desk.wallet.config}` : ''}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {desk.wallet
+                  ? 'Open this wallet in Pocket Swig'
+                  : 'Open Pocket Swig'}{' '}
+                ↗
+              </a>
+              {!desk.wallet && (
+                <button
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => scanWallets(await signIn()))
+                  }
+                >
+                  Re-scan wallets
+                </button>
+              )}
+            </div>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void run(async () => {
+                  const account = await signIn();
+                  await selectWallet(account, walletConfig.trim());
+                  await refresh();
+                  setNotice(
+                    'Using this existing Swig wallet. Add the agent roles when ready.',
+                  );
+                });
+              }}
+            >
+              <label htmlFor="wallet-config">Swig configuration address</label>
+              <div>
+                <input
+                  id="wallet-config"
+                  list="known-wallets"
+                  value={walletConfig}
+                  onChange={(event) => setWalletConfig(event.target.value)}
+                  placeholder={
+                    desk.wallet?.config ??
+                    'Paste your existing wallet configuration address'
+                  }
+                  required
+                  disabled={busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <datalist id="known-wallets">
+                  {knownWallets.map((wallet) => (
+                    <option key={wallet.config} value={wallet.config}>
+                      {wallet.wallet}
+                    </option>
+                  ))}
+                </datalist>
+                <button
+                  className="secondary"
+                  type="submit"
+                  disabled={busy || !walletConfig.trim()}
+                >
+                  Use wallet ↗
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
         <div className="desk-toolbar">
           <div className="desk-title">
             <span
@@ -509,7 +582,7 @@ function App() {
                 disabled={busy || !config?.configured || !desk}
                 onClick={() => void run(activate)}
               >
-                {busy && !ready ? 'Activating…' : 'Activate 3 agents'}{' '}
+                {busy && !ready ? 'Waiting for wallet…' : 'Add 3 agent roles'}{' '}
                 <span>↗</span>
               </button>
             )}
@@ -539,10 +612,11 @@ function App() {
                 .{' '}
               </>
             )}
-            Activation creates three vaults under your Phantom account. Approve
-            one agent per vault: <strong>250 PLAY per 216,000 slots</strong>{' '}
-            (about 24 hours). Each vault starts with 1,000 free PLAY. No SOL
-            spending allowance.
+            Add three roles to your selected Swig wallet. Each agent gets its
+            own policy: <strong>250 PLAY per 216,000 slots</strong> (about 24
+            hours), any program within that PLAY limit, no SOL spending or
+            authority management. The wallet receives 1,000 free PLAY once,
+            shared by all three agents.
           </p>
         )}
         <div className="feedback" aria-live="polite">
@@ -592,11 +666,7 @@ function App() {
                   {assets.map((asset, i) => {
                     const price = desk?.market.prices[i];
                     const previous = desk?.market.previous[i];
-                    const holdings =
-                      desk?.vaults.reduce(
-                        (sum, vault) => sum + BigInt(vault.shares?.[i] ?? '0'),
-                        0n,
-                      ) ?? 0n;
+                    const holdings = BigInt(desk?.wallet?.shares?.[i] ?? '0');
                     const direction =
                       price && previous ? BigInt(price) - BigInt(previous) : 0n;
                     return (
@@ -646,25 +716,15 @@ function App() {
           <section className="agents-panel">
             <div className="section-heading">
               <h3>Your agents</h3>
-              <span className="muted">3 separate Swig vaults</span>
+              <span className="muted">3 roles · 1 Swig wallet</span>
             </div>
             {agents.map((agent) => {
-              const vault = desk?.vaults[agent.id];
-              const remaining = BigInt(vault?.remaining ?? '0');
-              const value =
-                BigInt(vault?.cash ?? '0') +
-                (vault?.shares ?? []).reduce(
-                  (sum, shares, i) =>
-                    sum +
-                    BigInt(shares) * BigInt(desk?.market.prices[i] ?? '0'),
-                  0n,
-                );
-              const gain = value - 1_000_000_000n;
-              const funded =
-                vault?.shares !== null && vault?.shares !== undefined;
+              const role = desk?.agents[agent.id];
+              const remaining = BigInt(role?.remaining ?? '0');
               const pending = desk?.activity.find(
                 (item) =>
                   item.agent === agent.id &&
+                  item.config === desk.wallet?.config &&
                   ['sign', 'submit', 'confirm'].includes(item.status),
               );
               const latest = desk?.activity.find(
@@ -684,50 +744,41 @@ function App() {
                       <p>{agent.strategy}</p>
                     </div>
                     <span
-                      className={`agent-status ${vault?.state === 'ready' && !vault.paused ? 'active' : ''}`}
+                      className={`agent-status ${role?.state === 'ready' && !role.paused ? 'active' : ''}`}
                     >
                       {pending
                         ? 'Pending'
-                        : vault?.state === 'revoked'
+                        : role?.state === 'revoked'
                           ? 'Revoked'
-                          : vault?.paused
+                          : role?.paused
                             ? 'Paused'
-                            : vault?.state === 'ready'
+                            : role?.state === 'ready'
                               ? 'Active'
                               : 'Not active'}
                     </span>
                   </div>
                   <div className="agent-values">
                     <div>
-                      <span>Vault value</span>
+                      <span>On-chain role</span>
                       <strong>
-                        {funded ? play(value) : '—'} <small>PLAY</small>
+                        {role?.roleId !== null && role?.roleId !== undefined
+                          ? `#${role.roleId}`
+                          : '—'}
                       </strong>
                     </div>
                     <div>
-                      <span>Gain / loss</span>
-                      <strong
-                        className={
-                          !funded
-                            ? 'muted'
-                            : gain < 0n
-                              ? 'negative'
-                              : 'positive'
-                        }
-                      >
-                        {funded ? `${gain >= 0n ? '+' : ''}${play(gain)}` : '—'}
-                      </strong>
+                      <span>Trades from this app</span>
+                      <strong>{role?.trades ?? 0}</strong>
                     </div>
                   </div>
                   <div className="allowance-label">
                     <span>
-                      {vault?.state === 'inactive' || !vault
-                        ? 'Limit after activation'
+                      {role?.state === 'inactive' || !role
+                        ? 'Policy allowance'
                         : 'Spending allowance'}
                     </span>
                     <strong>
-                      {vault?.remaining !== null &&
-                      vault?.remaining !== undefined
+                      {role?.remaining !== null && role?.remaining !== undefined
                         ? play(remaining)
                         : '250.00'}{' '}
                       <span>/ 250 PLAY</span>
@@ -748,22 +799,17 @@ function App() {
                         disabled={busy}
                         onClick={() =>
                           void run(async () => {
-                            const account = await signIn();
-                            const command = await advanceCommand(
-                              account,
-                              pending.id,
-                            );
-                            await finishCommand(command, account);
+                            await resumeAction(pending);
                           })
                         }
                       >
                         Resume transaction ↗
                       </button>
                     ) : (
-                      vault?.state === 'ready' && (
+                      role?.state === 'ready' && (
                         <>
                           <button
-                            disabled={busy || vault.paused}
+                            disabled={busy || role.paused}
                             onClick={() =>
                               void run(async () => {
                                 await act(agent.id, 'trade', await signIn());
@@ -773,7 +819,7 @@ function App() {
                             Trade ↗
                           </button>
                           <button
-                            disabled={busy || vault.paused}
+                            disabled={busy || role.paused}
                             onClick={() =>
                               void run(async () => {
                                 await act(agent.id, 'probe', await signIn());
@@ -790,13 +836,13 @@ function App() {
                                 await pauseAgent(
                                   account,
                                   agent.id,
-                                  !vault.paused,
+                                  !role.paused,
                                 );
                                 await refresh();
                               })
                             }
                           >
-                            {vault.paused ? 'Resume' : 'Pause'}
+                            {role.paused ? 'Resume' : 'Pause'}
                           </button>
                           <button
                             className="danger"
@@ -830,39 +876,26 @@ function App() {
                         Cancel approval
                       </button>
                     )}
-                    {vault?.state === 'unfunded' && (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            await act(agent.id, 'join', await signIn());
-                          })
-                        }
-                      >
-                        Claim 1,000 PLAY
-                      </button>
-                    )}
                   </div>
                   {latest?.status === 'rejected' && (
                     <p className="inline-rejection">{latest.message}</p>
                   )}
-                  {vault?.state === 'ready' && (
+                  {role?.state === 'ready' && (
                     <details>
-                      <summary>Vault details</summary>
+                      <summary>Role details</summary>
                       <p>
-                        Cash: {play(BigInt(vault.cash ?? '0'))} PLAY · SOL:{' '}
-                        {String(BigInt(vault.sol ?? '0') / 1_000_000n)} mSOL
+                        Agent key: <code>{role.publicKey}</code>
                       </p>
                       <p>
                         Any program may be called within this PLAY limit. The
                         agent cannot manage roles or spend SOL.
                       </p>
                       <a
-                        href={`https://explorer.solana.com/address/${vault.wallet}?cluster=devnet`}
+                        href={`https://explorer.solana.com/address/${desk?.wallet?.wallet}?cluster=devnet`}
                         target="_blank"
                         rel="noreferrer"
                       >
-                        View vault on Solana ↗
+                        View shared wallet on Solana ↗
                       </a>
                     </details>
                   )}
@@ -887,8 +920,13 @@ function App() {
                       ? `${item.order.buy ? 'buy' : 'sell'} ${item.order.quantity} ${assets[item.order.asset]?.symbol ?? 'shares'}`
                       : item.kind === 'join'
                         ? 'Practice tokens'
-                        : 'Agent revocation'}
+                        : item.kind === 'grant'
+                          ? 'Agent role grant'
+                          : 'Agent revocation'}
                     <small>{item.message}</small>
+                    {item.config && item.config !== desk.wallet?.config && (
+                      <small>Original wallet: {item.wallet}</small>
+                    )}
                   </div>
                   <span className={`receipt-status ${item.status}`}>
                     {item.limitRejected
@@ -899,6 +937,19 @@ function App() {
                           ? 'Confirmed'
                           : 'Pending'}
                   </span>
+                  {['sign', 'submit', 'confirm'].includes(item.status) && (
+                    <button
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await resumeAction(item);
+                        })
+                      }
+                    >
+                      Resume original action
+                    </button>
+                  )}
                   {item.signature && (
                     <a
                       href={`https://explorer.solana.com/tx/${item.signature}?cluster=devnet`}

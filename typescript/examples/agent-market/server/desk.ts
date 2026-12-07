@@ -11,13 +11,16 @@ import {
   unpackAccount,
 } from '@solana/spl-token';
 import {
-  fetchSwig,
   Swig,
   SWIG_PROGRAM_ADDRESS_STRING,
   getRemoveAuthorityInstructions,
   getSignInstructions,
   getSwigWalletAddress,
-  type Actions,
+  Actions,
+  AuthorityType,
+  ReservationV1,
+  createEd25519AuthorityInfo,
+  getAddAuthorityInstructions,
 } from '@swig-wallet/classic';
 import { SwigClient } from '@swig-wallet/developer-sdk';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -39,8 +42,15 @@ import {
   marketAddresses,
   tradeInstruction,
 } from './market';
-import { type Command, ownerCommands, saveCommand } from './commands';
-import { DemoState } from './state';
+import {
+  type Command,
+  ownerCommands,
+  saveCommand,
+  agentHistory,
+  confirmedSlot,
+} from './commands';
+import { DemoState, type SelectedWallet } from './state';
+import { validateMarketPolicy } from './policy';
 import { verifyEd25519 } from './security';
 
 export function allowance(
@@ -100,6 +110,21 @@ export function allowance(
   return slot > spend.lastReset + WINDOW ? AGENT_BUDGET : spend.currentAmount;
 }
 
+export function managingRole(swig: Swig, owner: string) {
+  const role = swig
+    .findRolesByEd25519SignerPk(new PublicKey(owner))
+    .find(
+      (candidate) =>
+        candidate.authority.type === AuthorityType.Ed25519 &&
+        (candidate.actions.isRoot() || candidate.actions.canManageAuthority()),
+    );
+  if (!role)
+    throw new Error(
+      'This Phantom account cannot manage roles on this Swig wallet.',
+    );
+  return role;
+}
+
 export class TradingDesk {
   readonly busy = new Set<string>();
 
@@ -109,6 +134,7 @@ export class TradingDesk {
     readonly program: PublicKey,
     readonly state: DemoState,
     readonly keys: Keypair[],
+    readonly policyId = '',
   ) {
     state.db.exec(
       'CREATE TABLE IF NOT EXISTS agent_settings (owner TEXT NOT NULL, agent INTEGER NOT NULL, paused INTEGER NOT NULL, PRIMARY KEY(owner, agent))',
@@ -133,122 +159,211 @@ export class TradingDesk {
       .run(owner, agent, Number(paused));
   }
 
-  async snapshot(owner: string | null) {
-    const { market, mint } = marketAddresses(this.program);
-    const setups = agents.map((agent) =>
-      owner ? this.state.getAttempt(owner, agent.id) : null,
-    );
-    const addresses = [market];
-    const offsets = new Map<number, number>();
-    for (const agent of agents) {
-      const setup = setups[agent.id];
-      if (setup?.step.kind !== 'ready') continue;
-      const wallet = new PublicKey(setup.walletAddress);
-      const location = marketAddresses(this.program, wallet);
-      if (!location.cash || !location.portfolio)
-        throw new Error('Missing portfolio addresses.');
-      offsets.set(agent.id, addresses.length);
-      addresses.push(
-        wallet,
-        location.cash,
-        location.portfolio,
-        new PublicKey(setup.swigConfigAddress),
-      );
-    }
-    // One bank snapshot for prices, positions and permissions, including all three agents.
-    const batch = await this.rpc.getMultipleAccountsInfoAndContext(
-      addresses,
+  async discover(owner: string): Promise<SelectedWallet[]> {
+    if (!this.client) throw new Error('Connect your developer project first.');
+    const pocket = await ReservationV1.create({
+      programId: new PublicKey(SWIG_PROGRAM_ADDRESS_STRING),
+      authorityType: AuthorityType.Ed25519,
+      publicKey: new PublicKey(owner).toBytes(),
+      addressOptions: { accountIndex: 0 },
+    }).addresses();
+    const selected = this.state.selectedWallet(owner);
+    const project = await this.client.getProjectSummary({ network: 'devnet' });
+    const candidates = [
+      ...new Set([
+        ...ownerCommands(this.state, owner).flatMap((command) =>
+          ['sign', 'submit', 'confirm'].includes(command.status) &&
+          command.config
+            ? [command.config]
+            : [],
+        ),
+        ...(selected ? [selected.config] : []),
+        ...(process.env.SWIG_WALLET_CONFIG
+          ? [process.env.SWIG_WALLET_CONFIG]
+          : []),
+        pocket.swigAddress.toBase58(),
+        ...this.state.knownWallets(owner).map((wallet) => wallet.config),
+        ...project.recentWallets
+          .filter((wallet) => wallet.active)
+          .map((wallet) => wallet.swigConfigAddress),
+      ]),
+    ];
+    const configs = candidates.map((address) => new PublicKey(address));
+    const accounts = await this.rpc.getMultipleAccountsInfo(
+      configs,
       'confirmed',
     );
-    const boardAccount = { context: batch.context, value: batch.value[0] };
-    if (!boardAccount.value?.owner.equals(this.program))
-      throw new Error('The shared market has not been initialized.');
-    const board = decodeMarket(boardAccount.value.data);
-    const vaults = [];
-    for (const agent of agents) {
-      const key = this.keys[agent.id];
-      if (!key) throw new Error('Agent keys are missing. Run npm run setup.');
-      const setup = setups[agent.id];
-      const basic = {
-        id: agent.id,
-        publicKey: key.publicKey.toBase58(),
-        paused: owner ? this.paused(owner, agent.id) : false,
-      };
-      if (!setup || setup.step.kind !== 'ready') {
-        vaults.push({
-          ...basic,
-          state: 'inactive' as const,
-          wallet: setup?.walletAddress ?? null,
-          config: setup?.swigConfigAddress ?? null,
-          cash: null,
-          sol: null,
-          shares: null,
-          remaining: null,
-        });
+    const wallets: SelectedWallet[] = [];
+    for (const [i, config] of configs.entries()) {
+      const info = accounts[i];
+      if (
+        !info ||
+        !info.owner.equals(new PublicKey(SWIG_PROGRAM_ADDRESS_STRING)) ||
+        info.data[0] === 255
+      )
         continue;
-      }
-      const wallet = new PublicKey(setup.walletAddress);
-      const addresses = marketAddresses(this.program, wallet);
-      if (!addresses.portfolio || !addresses.cash)
-        throw new Error('Missing portfolio addresses.');
-      const offset = offsets.get(agent.id);
-      if (offset === undefined) throw new Error('Missing wallet snapshot.');
-      const accounts = batch.value.slice(offset, offset + 4);
-      const config = accounts[3];
+      const swig = Swig.fromRawAccountData(config, info.data);
+      if (
+        !swig
+          .findRolesByEd25519SignerPk(new PublicKey(owner))
+          .some(
+            (role) =>
+              role.authority.type === AuthorityType.Ed25519 &&
+              (role.actions.isRoot() || role.actions.canManageAuthority()),
+          )
+      )
+        continue;
+      wallets.push({
+        config: config.toBase58(),
+        wallet: (await getSwigWalletAddress(swig)).toBase58(),
+      });
+    }
+    return wallets;
+  }
+
+  async select(owner: string, address: string): Promise<SelectedWallet> {
+    const config = new PublicKey(address);
+    const pending = ownerCommands(this.state, owner).filter((command) =>
+      ['sign', 'submit', 'confirm'].includes(command.status),
+    );
+    // Old versions could have one pending transaction per separate wallet.
+    // Permit selecting those original wallets so every receipt can be recovered.
+    if (
+      pending.length &&
+      !pending.some((command) => command.config === address)
+    )
+      throw new Error(
+        'Finish or cancel the pending wallet action before switching wallets.',
+      );
+    const swig = await this.readWallet(owner, config);
+    managingRole(swig, owner);
+    const selected = {
+      config: config.toBase58(),
+      wallet: (await getSwigWalletAddress(swig)).toBase58(),
+    };
+    this.state.selectWallet(owner, selected);
+    return selected;
+  }
+
+  private async readWallet(owner: string, config: PublicKey): Promise<Swig> {
+    const info = await this.rpc.getAccountInfo(config, {
+      commitment: 'confirmed',
+      minContextSlot: confirmedSlot(this.state, owner, config.toBase58()),
+    });
+    if (
+      !info?.owner.equals(new PublicKey(SWIG_PROGRAM_ADDRESS_STRING)) ||
+      info.data[0] === 255
+    )
+      throw new Error('Invalid Swig configuration.');
+    return Swig.fromRawAccountData(config, info.data);
+  }
+
+  async snapshot(owner: string | null) {
+    const { market, mint } = marketAddresses(this.program);
+    const selected = owner ? this.state.selectedWallet(owner) : null;
+    const addresses = [market];
+    const location = selected
+      ? marketAddresses(this.program, new PublicKey(selected.wallet))
+      : null;
+    if (selected && location?.cash && location.portfolio)
+      addresses.push(
+        new PublicKey(selected.wallet),
+        location.cash,
+        location.portfolio,
+        new PublicKey(selected.config),
+      );
+    // Cash, positions, market and all role allowances come from one bank snapshot.
+    const batch = await this.rpc.getMultipleAccountsInfoAndContext(addresses, {
+      commitment: 'confirmed',
+      minContextSlot:
+        owner && selected
+          ? confirmedSlot(this.state, owner, selected.config)
+          : 0,
+    });
+    const boardAccount = batch.value[0];
+    if (!boardAccount?.owner.equals(this.program))
+      throw new Error('The shared market has not been initialized.');
+    const board = decodeMarket(boardAccount.data);
+    let wallet = null;
+    let swig: Swig | null = null;
+    if (selected && owner && location?.cash && location.portfolio) {
+      const config = batch.value[4];
       if (!config?.owner.equals(new PublicKey(SWIG_PROGRAM_ADDRESS_STRING)))
         throw new Error('Invalid Swig configuration.');
-      const swig = Swig.fromRawAccountData(
-        new PublicKey(setup.swigConfigAddress),
+      swig = Swig.fromRawAccountData(
+        new PublicKey(selected.config),
         config.data,
       );
-      if (!(await getSwigWalletAddress(swig)).equals(wallet))
+      managingRole(swig, owner);
+      const address = new PublicKey(selected.wallet);
+      if (!(await getSwigWalletAddress(swig)).equals(address))
         throw new Error('Wallet address mismatch.');
-      const matching = swig.findRolesByEd25519SignerPk(key.publicKey);
-      const role = matching[0];
-      if (matching.length > 1)
-        throw new Error(
-          'The agent has more than one role. Review its permissions.',
-        );
-      const cashAccount = accounts[1];
-      const portfolioAccount = accounts[2];
-      const position = portfolioAccount
-        ? decodePortfolio(portfolioAccount.data, wallet)
-        : null;
+      const cashAccount = batch.value[2];
+      const portfolioAccount = batch.value[3];
       if (portfolioAccount && !portfolioAccount.owner.equals(this.program))
         throw new Error('Invalid portfolio owner.');
+      const position = portfolioAccount
+        ? decodePortfolio(portfolioAccount.data, address)
+        : null;
       const balance = cashAccount
-        ? unpackAccount(addresses.cash, cashAccount)
+        ? unpackAccount(location.cash, cashAccount)
         : null;
       if (
         balance &&
-        (!balance.owner.equals(wallet) || !balance.mint.equals(mint))
+        (!balance.owner.equals(address) || !balance.mint.equals(mint))
       )
         throw new Error('Invalid cash account.');
-      vaults.push({
-        ...basic,
-        state: !role
-          ? ('revoked' as const)
-          : position
-            ? ('ready' as const)
-            : ('unfunded' as const),
-        wallet: setup.walletAddress,
-        config: setup.swigConfigAddress,
+      wallet = {
+        ...selected,
         cash: (balance?.amount ?? 0n).toString(),
-        sol: String(accounts[0]?.lamports ?? 0),
+        sol: String(batch.value[1]?.lamports ?? 0),
         shares: position?.shares.map(String) ?? null,
-        remaining: role
-          ? allowance(
-              role.actions,
-              mint,
-              BigInt(boardAccount.context.slot),
-            ).toString()
-          : '0',
-      });
+      };
     }
-    const commands = owner ? ownerCommands(this.state, owner) : [];
+    const commands = owner
+      ? ownerCommands(this.state, owner).filter(
+          (command) =>
+            command.config === selected?.config ||
+            ['sign', 'submit', 'confirm'].includes(command.status),
+        )
+      : [];
+    const roles = agents.map((agent) => {
+      const key = this.keys[agent.id];
+      if (!key) throw new Error('Agent keys are missing. Run npm run setup.');
+      const matching = swig?.findRolesByEd25519SignerPk(key.publicKey) ?? [];
+      if (
+        matching.length > 1 ||
+        matching.some((role) => role.authority.type !== AuthorityType.Ed25519)
+      )
+        throw new Error(
+          'The agent has an unexpected authority. Review its permissions.',
+        );
+      const role = matching[0];
+      const history =
+        owner && selected
+          ? agentHistory(this.state, owner, selected.config, agent.id)
+          : null;
+      return {
+        id: agent.id,
+        publicKey: key.publicKey.toBase58(),
+        paused: owner ? this.paused(owner, agent.id) : false,
+        state: role
+          ? wallet?.shares
+            ? ('ready' as const)
+            : ('unfunded' as const)
+          : history?.previouslyGranted
+            ? ('revoked' as const)
+            : ('inactive' as const),
+        roleId: role?.id ?? null,
+        remaining: role
+          ? allowance(role.actions, mint, BigInt(batch.context.slot)).toString()
+          : null,
+        trades: history?.trades ?? 0,
+      };
+    });
     return {
       owner,
-      slot: boardAccount.context.slot,
+      slot: batch.context.slot,
       program: this.program.toBase58(),
       mint: mint.toBase58(),
       market: {
@@ -257,7 +372,8 @@ export class TradingDesk {
         previous: board.previous.map(String),
         history: board.history,
       },
-      vaults,
+      wallet,
+      agents: roles,
       activity: commands.map(
         ({ transaction: _privatePayload, ...command }) => command,
       ),
@@ -273,53 +389,59 @@ export class TradingDesk {
       throw new Error('Connect your project with Swig MCP before trading.');
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
-    const setup = this.state.getAttempt(owner, agent);
+    const selected = this.state.selectedWallet(owner);
     const key = this.keys[agent];
-    if (
-      !setup ||
-      setup.step.kind !== 'ready' ||
-      !key ||
-      setup.agent !== key.publicKey.toBase58()
-    )
-      throw new Error('Activate this agent first.');
-    const pending = ownerCommands(this.state, owner).find(
-      (command) =>
-        command.agent === agent &&
-        ['sign', 'submit', 'confirm'].includes(command.status),
+    if (!selected || !key)
+      throw new Error('Connect an existing Swig wallet first.');
+    const pending = ownerCommands(this.state, owner).filter((command) =>
+      ['sign', 'submit', 'confirm'].includes(command.status),
     );
-    if (pending) {
-      if (pending.kind !== kind)
-        throw new Error(
-          'Resume the pending transaction before starting another action.',
-        );
-      return pending;
+    if (pending.length) {
+      const same = pending.find(
+        (command) =>
+          command.kind === kind &&
+          command.agent === agent &&
+          command.config === selected.config,
+      );
+      if (same) return same;
+      throw new Error(
+        'Resume the pending transaction before starting another action.',
+      );
     }
     if (this.paused(owner, agent) && (kind === 'trade' || kind === 'probe'))
       throw new Error('This agent is paused. Resume it before trading.');
-    const wallet = new PublicKey(setup.walletAddress);
+    const wallet = new PublicKey(selected.wallet);
     const { market, mint, portfolio, cash } = marketAddresses(
       this.program,
       wallet,
     );
     if (!portfolio || !cash) throw new Error('Missing portfolio addresses.');
-    const swig = await fetchSwig(
-      this.rpc,
-      new PublicKey(setup.swigConfigAddress),
-      { commitment: 'confirmed' },
-    );
+    const swig = await this.readWallet(owner, new PublicKey(selected.config));
     if (!(await getSwigWalletAddress(swig)).equals(wallet))
       throw new Error('Wallet address mismatch.');
-    const role = swig.findRolesByEd25519SignerPk(key.publicKey)[0];
-    const root = swig.findRoleById(0);
+    const root = managingRole(swig, owner);
+    const matching = swig.findRolesByEd25519SignerPk(key.publicKey);
     if (
-      !root ||
-      !swig
-        .findRolesByEd25519SignerPk(new PublicKey(owner))
-        .some((candidate) => candidate.id === 0) ||
-      !role
+      matching.length > 1 ||
+      matching.some((role) => role.authority.type !== AuthorityType.Ed25519)
     )
-      throw new Error('The owner or agent role is no longer available.');
-    allowance(role.actions, mint, BigInt(await this.rpc.getSlot('confirmed')));
+      throw new Error('Review the agent authority before continuing.');
+    const role = matching[0];
+    if (kind === 'grant') {
+      if (role)
+        throw new Error(
+          'This agent already has a role. Refresh its permissions.',
+        );
+      if (key.publicKey.toBase58() === owner)
+        throw new Error('Owner and agent keys must differ.');
+    } else {
+      if (!role) throw new Error('The agent role is no longer available.');
+      allowance(
+        role.actions,
+        mint,
+        BigInt(await this.rpc.getSlot('confirmed')),
+      );
+    }
     const payerInfo = await this.client.paymaster.getBalance({
       network: 'devnet',
       kind: 'api',
@@ -329,14 +451,40 @@ export class TradingDesk {
     const payer = new PublicKey(payerInfo.address);
     let instructions;
     let order: Command['order'];
-    if (kind === 'revoke') {
-      instructions = await getRemoveAuthorityInstructions(swig, 0, role.id, {
-        payer,
-      });
+    const ownerApproval = kind === 'grant' || kind === 'revoke';
+    if (kind === 'grant') {
+      validateMarketPolicy(
+        await this.client.roleTemplates.get(this.policyId),
+        mint.toBase58(),
+      );
+      const actions = Actions.set()
+        .programAll()
+        .tokenRecurringLimit({
+          mint,
+          recurringAmount: AGENT_BUDGET,
+          window: WINDOW,
+        })
+        .get();
+      instructions = await getAddAuthorityInstructions(
+        swig,
+        root.id,
+        createEd25519AuthorityInfo(key.publicKey),
+        actions,
+        { payer },
+      );
+    } else if (kind === 'revoke' && role) {
+      instructions = await getRemoveAuthorityInstructions(
+        swig,
+        root.id,
+        role.id,
+        {
+          payer,
+        },
+      );
       this.pause(owner, agent, true);
-    } else if (kind === 'join') {
+    } else if (kind === 'join' && role) {
       if (await this.rpc.getAccountInfo(portfolio))
-        throw new Error('This vault already received its practice tokens.');
+        throw new Error('This wallet already received its practice tokens.');
       instructions = [
         createAssociatedTokenAccountIdempotentInstruction(
           payer,
@@ -352,12 +500,14 @@ export class TradingDesk {
           { payer },
         )),
       ];
-    } else {
-      const accounts = await this.rpc.getMultipleAccountsInfo([
-        market,
-        portfolio,
-        cash,
-      ]);
+    } else if (role) {
+      const accounts = await this.rpc.getMultipleAccountsInfo(
+        [market, portfolio, cash],
+        {
+          commitment: 'confirmed',
+          minContextSlot: confirmedSlot(this.state, owner, selected.config),
+        },
+      );
       const [boardAccount, positionAccount, cashAccount] = accounts;
       if (
         !boardAccount ||
@@ -425,6 +575,7 @@ export class TradingDesk {
         { payer },
       );
     }
+    if (!instructions) throw new Error('The agent role is unavailable.');
     const blockhash = await this.rpc.getLatestBlockhash('confirmed');
     const tx = new VersionedTransaction(
       new TransactionMessage({
@@ -436,25 +587,28 @@ export class TradingDesk {
         ],
       }).compileToV0Message(),
     );
-    if (kind !== 'revoke') tx.sign([key]);
+    if (!ownerApproval) tx.sign([key]);
     const command: Command = {
       id: randomUUID(),
       owner,
       agent,
       kind,
-      status: kind === 'revoke' ? 'sign' : 'submit',
+      wallet: selected.wallet,
+      config: selected.config,
+      status: ownerApproval ? 'sign' : 'submit',
       transaction: Buffer.from(tx.serialize()).toString('base64'),
-      message:
-        kind === 'revoke'
-          ? 'Approve revocation in Phantom.'
-          : 'Ready to submit.',
+      message: ownerApproval
+        ? kind === 'grant'
+          ? 'Approve the agent role in Phantom.'
+          : 'Approve revocation in Phantom.'
+        : 'Ready to submit.',
       createdAt: Date.now(),
       lastValidBlockHeight: blockhash.lastValidBlockHeight,
       order,
     };
     // Simulate the real deployed Swig program. A rejected simulation is never
     // presented as a confirmed transaction or sent to the sponsor.
-    if (kind !== 'revoke') {
+    if (!ownerApproval) {
       const simulation = await this.rpc.simulateTransaction(tx, {
         commitment: 'confirmed',
         sigVerify: false,
@@ -496,6 +650,15 @@ export class TradingDesk {
       throw new Error('Connect your project with Swig MCP before trading.');
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
+    const selected = this.state.selectedWallet(command.owner);
+    if (
+      !selected ||
+      command.config !== selected.config ||
+      command.wallet !== selected.wallet
+    )
+      throw new Error(
+        'This transaction belongs to a different wallet. Restore that selection before resuming.',
+      );
     if (command.status === 'sign' && !signedTransaction) {
       const unsigned = VersionedTransaction.deserialize(
         Buffer.from(command.transaction, 'base64'),
@@ -511,7 +674,7 @@ export class TradingDesk {
           ...command,
           status: 'rejected',
           message:
-            'Approval expired before submission. Prepare revocation again.',
+            'Approval expired before submission. Prepare the owner action again.',
         };
         saveCommand(this.state, command);
       }
@@ -540,7 +703,7 @@ export class TradingDesk {
         signed.signatures[0]?.some((byte) => byte !== 0)
       )
         throw new Error(
-          'Owner signature does not match the prepared revocation.',
+          'Owner signature does not match the prepared owner action.',
         );
       if (
         !(
@@ -553,14 +716,14 @@ export class TradingDesk {
           ...command,
           status: 'rejected',
           message:
-            'Approval expired without submission. Prepare revocation again.',
+            'Approval expired without submission. Prepare the owner action again.',
         };
       } else
         command = {
           ...command,
           status: 'submit',
           transaction: signedTransaction,
-          message: 'Submitting revocation.',
+          message: 'Submitting the approved owner action.',
         };
       saveCommand(this.state, command);
     } else if (signedTransaction)
@@ -594,6 +757,7 @@ export class TradingDesk {
         command = {
           ...command,
           status: status.err ? 'rejected' : 'confirmed',
+          confirmedSlot: status.err ? undefined : status.slot,
           message: status.err
             ? `Rejected on Devnet: ${JSON.stringify(status.err)}`
             : 'Confirmed on Devnet.',

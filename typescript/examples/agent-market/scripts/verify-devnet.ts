@@ -10,7 +10,8 @@ import {
   commandSchema,
   configSchema,
   deskSchema,
-  flowSchema,
+  walletsSchema,
+  walletSchema,
   loginSchema,
 } from '../src/contracts';
 
@@ -97,30 +98,18 @@ const session = loginSchema.parse(
 );
 assert.equal(session.owner, owner.publicKey.toBase58());
 console.log(`Authenticated Devnet test owner ${session.owner}.`);
-for (let agent = 0; agent < 3; agent++) {
-  let flow = flowSchema.parse(await request('/api/wallet/advance', { agent }));
-  for (let step = 0; flow.state !== 'ready' && step < 100; step++) {
-    console.log(`Agent ${agent + 1}: ${flow.state}`);
-    if (flow.state === 'failed')
-      throw new Error(
-        `Wallet transaction failed: ${flow.failedSignature}. Inspect before explicitly retrying.`,
-      );
-    await setTimeout(1500);
-    flow = flowSchema.parse(
-      await request('/api/wallet/advance', {
-        agent,
-        ...(flow.transaction
-          ? { signedTransaction: approve(flow.transaction) }
-          : {}),
-      }),
-    );
-  }
-  assert.equal(flow.state, 'ready');
-  console.log(`Agent ${agent + 1} wallet ${flow.walletAddress}.`);
-}
+const available = walletsSchema.parse(await request('/api/wallets')).wallets;
+const selected = available[0];
+assert.ok(
+  selected,
+  'Create the test owner wallet in Pocket Swig first; this test never creates a wallet.',
+);
+walletSchema.parse(
+  await request('/api/wallet/select', { config: selected.config }),
+);
 async function action(
   agent: number,
-  kind: 'join' | 'trade' | 'probe' | 'revoke',
+  kind: 'grant' | 'join' | 'trade' | 'probe' | 'revoke',
 ) {
   let command = commandSchema.parse(
     await request('/api/agents/action', { agent, kind }),
@@ -149,25 +138,38 @@ async function action(
   return receipt;
 }
 let desk = deskSchema.parse(await request('/api/desk'));
-assert.equal(new Set(desk.vaults.map((vault) => vault.wallet)).size, 3);
-for (const vault of desk.vaults) {
-  if (vault.state === 'unfunded')
-    assert.equal((await action(vault.id, 'join')).status, 'confirmed');
-  await request('/api/agents/pause', { agent: vault.id, paused: false });
+for (const agent of desk.agents) {
+  if (agent.state === 'inactive')
+    assert.equal((await action(agent.id, 'grant')).status, 'confirmed');
+  await request('/api/agents/pause', { agent: agent.id, paused: false });
 }
 desk = deskSchema.parse(await request('/api/desk'));
-assert.ok(desk.vaults.every((vault) => vault.state === 'ready'));
-const before = desk;
-const trades = await Promise.all(
-  [0, 1, 2].map((agent) => action(agent, 'trade')),
-);
-assert.ok(trades.every((trade) => trade.status === 'confirmed'));
+if (desk.wallet?.shares === null)
+  assert.equal((await action(0, 'join')).status, 'confirmed');
 desk = deskSchema.parse(await request('/api/desk'));
+assert.ok(desk.agents.every((agent) => agent.state === 'ready'));
+assert.equal(new Set(desk.agents.map((agent) => agent.roleId)).size, 3);
+assert.equal(desk.wallet?.config, selected.config);
+const before = desk;
+const trades = [];
+for (const agent of [0, 1, 2]) {
+  const start = deskSchema.parse(await request('/api/desk'));
+  const trade = await action(agent, 'trade');
+  assert.equal(trade.status, 'confirmed');
+  trades.push(trade);
+  desk = deskSchema.parse(await request('/api/desk'));
+  assert.deepEqual(
+    desk.agents
+      .filter((role) => role.id !== agent)
+      .map((role) => role.remaining),
+    start.agents
+      .filter((role) => role.id !== agent)
+      .map((role) => role.remaining),
+    'A trade must not spend another role allowance.',
+  );
+}
 assert.ok(BigInt(desk.market.trades) >= BigInt(before.market.trades) + 3n);
 assert.notDeepEqual(desk.market.prices, before.market.prices);
-assert.ok(
-  desk.vaults.every((vault) => BigInt(vault.remaining ?? '0') < 250_000_000n),
-);
 const beforeProbe = desk;
 const probe = await action(0, 'probe');
 assert.equal(probe.status, 'rejected');
@@ -182,17 +184,10 @@ assert.equal(
   'A simulation is not a submitted transaction.',
 );
 desk = deskSchema.parse(await request('/api/desk'));
+assert.deepEqual(desk.wallet, beforeProbe.wallet);
 assert.deepEqual(
-  desk.vaults.map(({ cash, shares, remaining }) => ({
-    cash,
-    shares,
-    remaining,
-  })),
-  beforeProbe.vaults.map(({ cash, shares, remaining }) => ({
-    cash,
-    shares,
-    remaining,
-  })),
+  desk.agents.map((role) => role.remaining),
+  beforeProbe.agents.map((role) => role.remaining),
 );
 await request('/api/agents/pause', { agent: 1, paused: true });
 await assert.rejects(action(1, 'trade'), /paused/);
@@ -202,12 +197,8 @@ const evidence: Record<string, unknown> = {
   network: 'devnet',
   owner: session.owner,
   program: config.programId,
-  wallets: desk.vaults.map(({ id, wallet, config, publicKey }) => ({
-    id,
-    wallet,
-    config,
-    publicKey,
-  })),
+  wallet: desk.wallet,
+  roles: desk.agents,
   trades,
   probe,
   pause: 'blocked before submission',
@@ -218,8 +209,8 @@ if (process.argv.includes('--revoke')) {
   const revoked = await action(2, 'revoke');
   assert.equal(revoked.status, 'confirmed');
   const after = deskSchema.parse(await request('/api/desk'));
-  assert.equal(after.vaults[2]?.state, 'revoked');
-  assert.ok(after.vaults.slice(0, 2).every((vault) => vault.state === 'ready'));
+  assert.equal(after.agents[2]?.state, 'revoked');
+  assert.ok(after.agents.slice(0, 2).every((vault) => vault.state === 'ready'));
   await assert.rejects(action(2, 'trade'), /paused|no longer available/);
   evidence.revocation = revoked;
 }

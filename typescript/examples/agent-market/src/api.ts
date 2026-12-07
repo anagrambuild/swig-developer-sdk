@@ -4,11 +4,11 @@ import {
   commandSchema,
   configSchema,
   deskSchema,
-  flowSchema,
+  walletsSchema,
+  walletSchema,
   loginSchema,
   type Command,
   type Desk,
-  type WalletFlow,
 } from './contracts';
 
 // Only errors share handling. Each endpoint owns its request and validates its
@@ -116,24 +116,27 @@ export async function prepareAction(
   return commandSchema.parse(await response.json());
 }
 
-export async function advanceWallet(
-  owner: string,
-  agent: number,
-  signedTransaction?: string,
-  retryFailedSignature?: string,
-): Promise<WalletFlow> {
-  const response = await fetch('/api/wallet/advance', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Swig-Owner': owner },
-    body: JSON.stringify({
-      agent,
-      ...(signedTransaction ? { signedTransaction } : {}),
-      ...(retryFailedSignature ? { retryFailedSignature } : {}),
-    }),
+export async function discoverWallets(owner: string) {
+  const response = await fetch('/api/wallets', {
+    headers: { 'X-Swig-Owner': owner },
     signal: AbortSignal.timeout(30_000),
   });
   await requireSuccess(response);
-  return flowSchema.parse(await response.json());
+  return walletsSchema.parse(await response.json()).wallets;
+}
+
+export async function selectWallet(
+  owner: string,
+  config: string,
+): Promise<void> {
+  const response = await fetch('/api/wallet/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Swig-Owner': owner },
+    body: JSON.stringify({ config }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  walletSchema.parse(await response.json());
 }
 
 export async function pauseAgent(
