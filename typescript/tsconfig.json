@@ -1,5 +1,10 @@
 {
-  "exclude": ["node_modules", "dist", "examples/phantom"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "examples/phantom",
+    "examples/agent-market"
+  ],
   "compilerOptions": {
     "lib": ["ESNext", "DOM"],
     "target": "ESNext",
