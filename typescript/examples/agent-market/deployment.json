@@ -1,0 +1,17 @@
+{
+  "network": "devnet",
+  "programId": "6MYDGM2hoMr1izqRFh1uFisrCA6Le19mSPiyaiXqxqoh",
+  "genesisHash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+  "programDataAddress": "4hJxX2mfX2LF14qi2vN1R4g9bmD7Y7J6SjcfX2VJmw8o",
+  "marketAddress": "DWH2oQr1p9k2sBJ4rWGDiFK5i7vu4JYm4UcNpBJFD76Q",
+  "playMint": "2D55v6qSmeQXT1CZFhtXZzWauGrrU5w4SfACji9uikpx",
+  "sha256": "4f374d9eb7e3d2110ec0ec86d5f7f2930b557cf327ca25c28ddcb82991b43c26",
+  "programRevision": "490c9b9f25c35b859fba1bd1394268914e1cf79b",
+  "deploySignature": "jQ68aHtqp8Y2wVa27LLRL44mwPKSS8cAWKGXeoSPtp1ZwuHpEbJZQaQkiR8ZCZgJG4XBQa5oyPwQUeWWSKQMNoW",
+  "initializeSignature": "5AXJapVYAZeLRNYpoNuFvPjysebAGCo8eUjrpxA5FWYF8EtZYqkTmSjHa82q26YeGnYacuoq9AQLuf2RbfoiqqJa",
+  "verifiedSlot": 530557017,
+  "elfBytes": 111912,
+  "sbfArchitecture": "v3",
+  "platformTools": "v1.57",
+  "cliVersion": "4.3.2"
+}
