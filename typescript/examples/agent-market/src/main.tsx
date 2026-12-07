@@ -145,6 +145,7 @@ function App() {
       throw new Error(
         'Install the Phantom browser extension, then reload this page.',
       );
+    setNotice('Connecting to Phantom. Unlock the extension if prompted.');
     await phantom.connect();
     const publicKey = phantom.publicKey?.toBase58();
     if (!publicKey) throw new Error('Connect a Phantom account to continue.');
@@ -152,6 +153,7 @@ function App() {
       return publicKey;
     const current = generation.current;
     const challenge = await challengeOwner(publicKey);
+    setNotice('Approve the Devnet sign-in message in Phantom.');
     const signature = await phantom.signMessage(
       new TextEncoder().encode(challenge.message),
     );
@@ -191,6 +193,16 @@ function App() {
         ? 'Existing wallet connected. Add your agent roles when ready.'
         : 'Open Pocket Swig to create or open your Devnet wallet, then re-scan here.',
     );
+  }
+
+  async function resumeAction(command: Desk['activity'][number]) {
+    const account = await signIn();
+    if (command.config) {
+      await selectWallet(account, command.config);
+      setWalletConfig(command.config);
+      await refresh();
+    }
+    return finishCommand(await advanceCommand(account, command.id), account);
   }
 
   async function finishCommand(initial: Command, expectedOwner: string) {
@@ -570,7 +582,7 @@ function App() {
                 disabled={busy || !config?.configured || !desk}
                 onClick={() => void run(activate)}
               >
-                {busy && !ready ? 'Setting up roles…' : 'Add 3 agent roles'}{' '}
+                {busy && !ready ? 'Waiting for wallet…' : 'Add 3 agent roles'}{' '}
                 <span>↗</span>
               </button>
             )}
@@ -712,6 +724,7 @@ function App() {
               const pending = desk?.activity.find(
                 (item) =>
                   item.agent === agent.id &&
+                  item.config === desk.wallet?.config &&
                   ['sign', 'submit', 'confirm'].includes(item.status),
               );
               const latest = desk?.activity.find(
@@ -786,12 +799,7 @@ function App() {
                         disabled={busy}
                         onClick={() =>
                           void run(async () => {
-                            const account = await signIn();
-                            const command = await advanceCommand(
-                              account,
-                              pending.id,
-                            );
-                            await finishCommand(command, account);
+                            await resumeAction(pending);
                           })
                         }
                       >
@@ -912,8 +920,13 @@ function App() {
                       ? `${item.order.buy ? 'buy' : 'sell'} ${item.order.quantity} ${assets[item.order.asset]?.symbol ?? 'shares'}`
                       : item.kind === 'join'
                         ? 'Practice tokens'
-                        : 'Agent revocation'}
+                        : item.kind === 'grant'
+                          ? 'Agent role grant'
+                          : 'Agent revocation'}
                     <small>{item.message}</small>
+                    {item.config && item.config !== desk.wallet?.config && (
+                      <small>Original wallet: {item.wallet}</small>
+                    )}
                   </div>
                   <span className={`receipt-status ${item.status}`}>
                     {item.limitRejected
@@ -924,6 +937,19 @@ function App() {
                           ? 'Confirmed'
                           : 'Pending'}
                   </span>
+                  {['sign', 'submit', 'confirm'].includes(item.status) && (
+                    <button
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await resumeAction(item);
+                        })
+                      }
+                    >
+                      Resume original action
+                    </button>
+                  )}
                   {item.signature && (
                     <a
                       href={`https://explorer.solana.com/tx/${item.signature}?cluster=devnet`}

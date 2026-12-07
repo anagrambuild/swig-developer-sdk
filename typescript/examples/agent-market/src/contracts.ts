@@ -20,6 +20,8 @@ export const walletSchema = z.object({
 export const walletsSchema = z.object({ wallets: z.array(walletSchema) });
 const activitySchema = z.object({
   id: z.string(),
+  config: z.string().optional(),
+  wallet: z.string().optional(),
   agent: z.number().int().min(0).max(2),
   kind: z.enum(['grant', 'join', 'trade', 'probe', 'revoke']),
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),

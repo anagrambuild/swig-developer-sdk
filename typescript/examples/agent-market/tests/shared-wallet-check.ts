@@ -1,17 +1,28 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { Connection, Keypair, PublicKey } from '@solana/web3.js';
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  TransactionMessage,
+  VersionedTransaction,
+  ComputeBudgetProgram,
+} from '@solana/web3.js';
 import {
   Actions,
   AuthorityType,
   Swig,
   SWIG_PROGRAM_ADDRESS_STRING,
+  getSwigWalletAddress,
 } from '@swig-wallet/classic';
 import { getSwigCodec } from '@swig-wallet/coder';
 import { SwigClient } from '@swig-wallet/developer-sdk';
 import { z } from 'zod';
-import { TradingDesk, managingRole } from '../server/desk';
+import { TradingDesk, managingRole, allowance } from '../server/desk';
 import { DemoState } from '../server/state';
 import {
   saveCommand,
@@ -29,6 +40,7 @@ import {
 
 function walletData(
   roles: Array<{ key: PublicKey; id: number; actions: Actions }>,
+  reserved = 0n,
 ) {
   let boundary = 0;
   const encoded = roles.map(({ key, id, actions }) => {
@@ -52,7 +64,7 @@ function walletData(
       id: new Uint8Array(32),
       roles: roles.length,
       role_counter: Math.max(...roles.map((role) => role.id)) + 1,
-      reserved_lamports_or_bump: 0n,
+      reserved_lamports_or_bump: reserved,
       roles_buffer: Buffer.concat(encoded),
     }),
   );
@@ -224,7 +236,9 @@ test('one bank snapshot returns one portfolio and three distinct on-chain role a
         .get()
         .bytes(),
     );
-    raw.writeBigUInt64LE(amounts[i]!, 64);
+    const amount = amounts[i];
+    assert.ok(amount !== undefined);
+    raw.writeBigUInt64LE(amount, 64);
     raw.writeBigUInt64LE(100n, 72);
     return { key: key.publicKey, id: i + 9, actions: Actions.from(raw, 2) };
   });
@@ -314,5 +328,224 @@ test('one bank snapshot returns one portfolio and three distinct on-chain role a
       .previouslyGranted,
     false,
   );
+  state.db.close();
+});
+
+test('restart reconciles two legacy wallets without replacing their signed transactions', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'swig-legacy-pending-'));
+  const path = join(directory, 'state.sqlite');
+  let state = new DemoState(path);
+  const owner = Keypair.generate().publicKey.toBase58();
+  const configs = Array.from({ length: 2 }, () =>
+    Keypair.generate().publicKey.toBase58(),
+  );
+  const originals = configs.map((config, agent): Command => {
+    state.db
+      .prepare('INSERT INTO attempts VALUES (?, ?, ?)')
+      .run(
+        owner,
+        agent,
+        JSON.stringify({ swigConfigAddress: config, walletAddress: config }),
+      );
+    const command: Command = {
+      id: randomUUID(),
+      owner,
+      agent,
+      kind: 'trade',
+      status: 'submit',
+      transaction: Buffer.from(`original-signed-${agent}`).toString('base64'),
+      message: 'uncertain',
+      createdAt: agent,
+    };
+    saveCommand(state, command);
+    return command;
+  });
+  state.db.close();
+  state = new DemoState(path);
+  try {
+    const requests: string[] = [];
+    const client = new SwigClient({
+      apiKey: 'test-only',
+      network: 'devnet',
+      retryOptions: { maxRetries: 0 },
+      fetch: async (_url, init) => {
+        requests.push(z.string().parse(init?.body));
+        throw new Error('Still uncertain');
+      },
+    });
+    const data = walletData([
+      { key: new PublicKey(owner), id: 7, actions: Actions.set().all().get() },
+    ]);
+    const rpc = rpcFor((method) => {
+      if (method === 'getGenesisHash') return DEVNET_GENESIS;
+      assert.equal(method, 'getAccountInfo');
+      return { context: { slot: 100 }, value: account(data) };
+    });
+    const desk = new TradingDesk(
+      client,
+      rpc,
+      Keypair.generate().publicKey,
+      state,
+      Array.from({ length: 3 }, () => Keypair.generate()),
+    );
+    for (const original of originals) {
+      const command = getCommand(state, owner, original.id);
+      assert.ok(command?.config);
+      assert.equal(command.transaction, original.transaction);
+      assert.equal(command.id, original.id);
+      await desk.select(owner, command.config);
+      await assert.rejects(desk.advance(command), /uncertain/i);
+      await assert.rejects(
+        desk.prepare(owner, 2, 'trade'),
+        /pending transaction/,
+      );
+      assert.deepEqual(getCommand(state, owner, command.id), command);
+    }
+    assert.equal(requests.length, 2);
+    for (const original of originals)
+      assert.ok(requests.some((request) => request.includes(original.id)));
+    await assert.rejects(
+      desk.select(owner, Keypair.generate().publicKey.toBase58()),
+      /pending wallet action/,
+    );
+  } finally {
+    state.db.close();
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('production builders add the exact agent policy and revoke only its role on a distinct V2 wallet', async () => {
+  const owner = Keypair.generate().publicKey;
+  const sponsor = Keypair.generate().publicKey;
+  const config = Keypair.generate().publicKey;
+  const keys = Array.from({ length: 3 }, () => Keypair.generate());
+  const agent = keys[1];
+  assert.ok(agent);
+  const program = Keypair.generate().publicKey;
+  const { mint } = marketAddresses(program);
+  const manager = { key: owner, id: 7, actions: Actions.set().all().get() };
+  let data = walletData([manager], 255n);
+  const wallet = await getSwigWalletAddress(
+    Swig.fromRawAccountData(config, data),
+  );
+  assert.equal(
+    new Set([owner, sponsor, config, wallet, agent.publicKey].map(String)).size,
+    5,
+  );
+  const state = new DemoState(':memory:');
+  state.selectWallet(owner.toBase58(), {
+    wallet: wallet.toBase58(),
+    config: config.toBase58(),
+  });
+  const calls: string[] = [];
+  const client = new SwigClient({
+    apiKey: 'test-only',
+    network: 'devnet',
+    retryOptions: { maxRetries: 0 },
+    fetch: async (url, init) => {
+      assert.equal(init?.method, 'GET');
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path === '/paymaster/balance')
+        return Response.json({
+          configured: true,
+          address: sponsor.toBase58(),
+          balanceLamports: '1000000',
+          kind: 'PAYMASTER_KIND_API',
+        });
+      assert.equal(path, '/wallet/api/role-templates/policy');
+      return Response.json({
+        roleTemplate: {
+          id: 'policy',
+          name: 'Practice',
+          keySource: 'WALLET_POLICY_KEY_SOURCE_AT_CREATION',
+          permissions: [
+            { type: 'ProgramAll' },
+            {
+              type: 'TokenRecurringLimit',
+              mint: mint.toBase58(),
+              recurringAmount: AGENT_BUDGET.toString(),
+              window: WINDOW.toString(),
+            },
+          ],
+        },
+      });
+    },
+  });
+  const rpc = rpcFor((method, params) => {
+    if (method === 'getGenesisHash') return DEVNET_GENESIS;
+    if (method === 'getSlot') return 100;
+    if (method === 'getLatestBlockhash')
+      return {
+        context: { slot: 100 },
+        value: {
+          blockhash: Keypair.generate().publicKey.toBase58(),
+          lastValidBlockHeight: 200,
+        },
+      };
+    assert.equal(method, 'getAccountInfo');
+    assert.equal(params[0], config.toBase58());
+    return { context: { slot: 100 }, value: account(data) };
+  });
+  const desk = new TradingDesk(client, rpc, program, state, keys, 'policy');
+  const grant = await desk.prepare(owner.toBase58(), 1, 'grant');
+  const decode = (command: Command) => {
+    assert.equal(command.status, 'sign');
+    assert.equal(command.config, config.toBase58());
+    assert.equal(command.wallet, wallet.toBase58());
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(command.transaction, 'base64'),
+    );
+    assert.deepEqual(
+      tx.message.staticAccountKeys
+        .slice(0, tx.message.header.numRequiredSignatures)
+        .map(String),
+      [sponsor, owner].map(String),
+    );
+    assert.ok(
+      tx.signatures.every((signature) => signature.every((byte) => byte === 0)),
+    );
+    const message = TransactionMessage.decompile(tx.message);
+    assert.equal(message.instructions.length, 2);
+    assert.ok(
+      message.instructions[0]?.programId.equals(ComputeBudgetProgram.programId),
+    );
+    const instruction = message.instructions[1];
+    assert.ok(instruction);
+    assert.ok(
+      instruction?.programId.equals(new PublicKey(SWIG_PROGRAM_ADDRESS_STRING)),
+    );
+    assert.ok(
+      instruction.keys.some(
+        (key) => key.pubkey.equals(config) && key.isWritable,
+      ),
+    );
+    assert.ok(
+      instruction.keys.some((key) => key.pubkey.equals(owner) && key.isSigner),
+    );
+    return instruction.data;
+  };
+  const addition = decode(grant);
+  assert.equal(addition.readUInt16LE(0), 1); // AddAuthorityV1, never CreateV1 (0).
+  assert.equal(addition.readUInt16LE(2), 32);
+  assert.equal(addition.readUInt16LE(4), 80);
+  assert.equal(addition.readUInt16LE(6), AuthorityType.Ed25519);
+  assert.equal(addition[8], 2);
+  assert.equal(addition.readUInt32LE(12), 7);
+  assert.deepEqual(addition.subarray(16, 48), agent.publicKey.toBuffer());
+  const actions = Actions.from(addition.subarray(48, 128), 2);
+  assert.equal(allowance(actions, mint, 100n), AGENT_BUDGET);
+  assert.equal(actions.canManageAuthority(), false);
+  saveCommand(state, { ...grant, status: 'confirmed' });
+  data = walletData([manager, { key: agent.publicKey, id: 23, actions }], 255n);
+  const removal = decode(await desk.prepare(owner.toBase58(), 1, 'revoke'));
+  assert.equal(removal.readUInt16LE(0), 2);
+  assert.equal(removal.readUInt32LE(8), 7);
+  assert.equal(removal.readUInt32LE(12), 23);
+  assert.deepEqual(calls, [
+    '/paymaster/balance',
+    '/wallet/api/role-templates/policy',
+    '/paymaster/balance',
+  ]);
   state.db.close();
 });

@@ -171,13 +171,12 @@ export class TradingDesk {
     const project = await this.client.getProjectSummary({ network: 'devnet' });
     const candidates = [
       ...new Set([
-        ...ownerCommands(this.state, owner)
-          .filter(
-            (command) =>
-              ['sign', 'submit', 'confirm'].includes(command.status) &&
-              command.config,
-          )
-          .map((command) => command.config!),
+        ...ownerCommands(this.state, owner).flatMap((command) =>
+          ['sign', 'submit', 'confirm'].includes(command.status) &&
+          command.config
+            ? [command.config]
+            : [],
+        ),
         ...(selected ? [selected.config] : []),
         ...(process.env.SWIG_WALLET_CONFIG
           ? [process.env.SWIG_WALLET_CONFIG]
@@ -224,12 +223,14 @@ export class TradingDesk {
 
   async select(owner: string, address: string): Promise<SelectedWallet> {
     const config = new PublicKey(address);
+    const pending = ownerCommands(this.state, owner).filter((command) =>
+      ['sign', 'submit', 'confirm'].includes(command.status),
+    );
+    // Old versions could have one pending transaction per separate wallet.
+    // Permit selecting those original wallets so every receipt can be recovered.
     if (
-      ownerCommands(this.state, owner).some(
-        (command) =>
-          ['sign', 'submit', 'confirm'].includes(command.status) &&
-          command.config !== address,
-      )
+      pending.length &&
+      !pending.some((command) => command.config === address)
     )
       throw new Error(
         'Finish or cancel the pending wallet action before switching wallets.',
@@ -392,19 +393,20 @@ export class TradingDesk {
     const key = this.keys[agent];
     if (!selected || !key)
       throw new Error('Connect an existing Swig wallet first.');
-    const pending = ownerCommands(this.state, owner).find((command) =>
+    const pending = ownerCommands(this.state, owner).filter((command) =>
       ['sign', 'submit', 'confirm'].includes(command.status),
     );
-    if (pending) {
-      if (
-        pending.kind !== kind ||
-        pending.agent !== agent ||
-        pending.config !== selected.config
-      )
-        throw new Error(
-          'Resume the pending transaction before starting another action.',
-        );
-      return pending;
+    if (pending.length) {
+      const same = pending.find(
+        (command) =>
+          command.kind === kind &&
+          command.agent === agent &&
+          command.config === selected.config,
+      );
+      if (same) return same;
+      throw new Error(
+        'Resume the pending transaction before starting another action.',
+      );
     }
     if (this.paused(owner, agent) && (kind === 'trade' || kind === 'probe'))
       throw new Error('This agent is paused. Resume it before trading.');
