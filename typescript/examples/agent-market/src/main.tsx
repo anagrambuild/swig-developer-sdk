@@ -228,9 +228,13 @@ function App() {
       await action();
     } catch (reason) {
       setError(
-        reason instanceof Error && reason.message
-          ? reason.message
-          : 'The action could not complete. Resume its saved transaction.',
+        reason instanceof Error &&
+          reason.name === 'WalletSignMessageError' &&
+          /chain id does not match|chain id mismatch/i.test(reason.message)
+          ? 'Phantom rejected the sign-in network. Open Phantom → Settings → Developer Settings, enable Testnet Mode, select Solana Devnet, then connect again.'
+          : reason instanceof Error && reason.message
+            ? reason.message
+            : 'The action could not complete. Resume its saved transaction.',
       );
     } finally {
       working.current = false;
@@ -528,6 +532,13 @@ function App() {
         </div>
         {!allActivated && config?.configured && (
           <p className="grant-explainer">
+            {!desk?.owner && (
+              <>
+                Before connecting, open Phantom → Settings → Developer Settings,
+                enable Testnet Mode, and select <strong>Solana Devnet</strong>
+                .{' '}
+              </>
+            )}
             Activation creates three vaults under your Phantom account. Approve
             one agent per vault: <strong>250 PLAY per 216,000 slots</strong>{' '}
             (about 24 hours). Each vault starts with 1,000 free PLAY. No SOL
