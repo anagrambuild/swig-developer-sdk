@@ -271,3 +271,109 @@ fn wire_layout_and_price_bounds_are_stable() -> Result<(), Box<dyn std::error::E
     assert!(Market::try_from_slice(&bytes).is_err());
     Ok(())
 }
+
+#[test]
+fn signer_and_foreign_wallet_accounts_cannot_authorize_a_trade(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut desk = Desk::new()?;
+    // Enroll a second real wallet through the same program in the same SVM.
+    let original_wallet = std::mem::replace(&mut desk.wallet, Keypair::new());
+    let original_portfolio = desk.portfolio;
+    let original_cash = desk.cash;
+    desk.portfolio = Pubkey::find_program_address(
+        &[b"portfolio", desk.wallet.pubkey().as_ref()],
+        &desk.program,
+    )
+    .0;
+    desk.cash = Pubkey::new_unique();
+    let mut cash_account = desk.svm.get_account(&original_cash).ok_or("cash missing")?;
+    let mut token = spl_token::state::Account::unpack(&cash_account.data)?;
+    token.owner = desk.wallet.pubkey();
+    token.amount = 0;
+    spl_token::state::Account::pack(token, &mut cash_account.data)?;
+    desk.svm.set_account(desk.cash, cash_account)?;
+    desk.send(desk.join()?)?;
+    let foreign_portfolio = desk.portfolio;
+    let foreign_cash = desk.cash;
+    desk.wallet = original_wallet;
+    desk.portfolio = original_portfolio;
+    desk.cash = original_cash;
+    let watched = [
+        desk.market,
+        desk.portfolio,
+        desk.cash,
+        desk.mint,
+        foreign_portfolio,
+        foreign_cash,
+    ];
+    let before = watched.map(|key| desk.svm.get_account(&key));
+    for target in 0..4 {
+        let mut instruction = desk.trade(true, 1, u64::MAX, 1)?;
+        match target {
+            0 => instruction.accounts[0].is_signer = false,
+            1 => instruction.accounts[1].pubkey = foreign_portfolio,
+            2 => instruction.accounts[4].pubkey = foreign_cash,
+            _ => instruction.accounts[5].pubkey = system_program::ID,
+        }
+        let error = desk.send(instruction).err().ok_or("expected rejection")?;
+        assert!(error.to_string().contains("Custom(7000)"));
+        assert_eq!(before, watched.map(|key| desk.svm.get_account(&key)));
+    }
+    Ok(())
+}
+
+#[test]
+fn token_program_rejection_rolls_back_the_entire_trade() -> Result<(), Box<dyn std::error::Error>> {
+    let mut desk = Desk::new()?;
+    let watched = [desk.market, desk.portfolio, desk.cash, desk.mint];
+    let before = watched.map(|key| desk.svm.get_account(&key));
+    let error = desk
+        .send(desk.trade(true, 101, u64::MAX, 1)?)
+        .err()
+        .ok_or("expected rejection")?
+        .to_string();
+    assert!(error.contains("Instruction: BurnChecked"));
+    assert!(error.contains("Custom(1)"));
+    assert_eq!(before, watched.map(|key| desk.svm.get_account(&key)));
+    desk.send(desk.trade(true, 1, u64::MAX, 1)?)?;
+    let position = Portfolio::try_from_slice(
+        &desk
+            .svm
+            .get_account(&desk.portfolio)
+            .ok_or("position missing")?
+            .data,
+    )?;
+    assert_eq!(position.trades, 1);
+    assert_eq!(position.shares[0], 1);
+    Ok(())
+}
+
+#[test]
+fn wrong_mint_cash_is_rejected_before_token_cpi() -> Result<(), Box<dyn std::error::Error>> {
+    let mut desk = Desk::new()?;
+    let other_mint = Pubkey::new_unique();
+    let mint = desk.svm.get_account(&desk.mint).ok_or("mint missing")?;
+    desk.svm.set_account(other_mint, mint)?;
+    let mut account = desk.svm.get_account(&desk.cash).ok_or("cash missing")?;
+    let mut token = spl_token::state::Account::unpack(&account.data)?;
+    token.mint = other_mint;
+    spl_token::state::Account::pack(token, &mut account.data)?;
+    desk.svm.set_account(desk.cash, account)?;
+    let watched = [
+        desk.market,
+        desk.portfolio,
+        desk.cash,
+        desk.mint,
+        other_mint,
+    ];
+    let before = watched.map(|key| desk.svm.get_account(&key));
+    let error = desk
+        .send(desk.trade(true, 1, u64::MAX, 1)?)
+        .err()
+        .ok_or("expected rejection")?
+        .to_string();
+    assert!(error.contains("Custom(7000)"));
+    assert!(!error.contains("Instruction: BurnChecked"));
+    assert_eq!(before, watched.map(|key| desk.svm.get_account(&key)));
+    Ok(())
+}
