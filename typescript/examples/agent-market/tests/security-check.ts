@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createPrivateKey, randomUUID, sign } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   Connection,
@@ -400,4 +403,45 @@ test('abandoned owner approvals expire without requiring a signature, and altere
     undefined,
   );
   state.db.close();
+});
+
+test('activation checkpoints preserve blockhash expiry evidence through a database restart', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'swig-market-state-'));
+  const path = join(directory, 'state.sqlite');
+  let state = new DemoState(path);
+  for (const operation of ['create', 'agent'] as const) {
+    for (const kind of ['submit', 'confirm'] as const) {
+      const attempt = {
+        network: 'devnet' as const,
+        owner: 'owner',
+        agent: 'agent',
+        policyId: 'policy',
+        permissions: [],
+        walletAddress: 'wallet',
+        swigConfigAddress: 'config',
+        salt: '00'.repeat(32),
+        step:
+          kind === 'submit'
+            ? {
+                kind,
+                operation,
+                transaction: 'bytes',
+                idempotencyKey: 'same-key',
+                lifetime: { blockhash: 'hash', observedSlot: 123 },
+              }
+            : {
+                kind,
+                operation,
+                signature: 'receipt',
+                lifetime: { blockhash: 'hash', observedSlot: 123 },
+              },
+      };
+      state.saveAttempt(0, attempt);
+      state.db.close();
+      state = new DemoState(path);
+      assert.deepEqual(state.getAttempt('owner', 0), attempt);
+    }
+  }
+  state.db.close();
+  rmSync(directory, { recursive: true });
 });

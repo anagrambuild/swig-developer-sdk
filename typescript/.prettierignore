@@ -5,3 +5,6 @@ examples/phantom/.local/
 examples/phantom/package-lock.json
 examples/email-otp/.local/
 examples/email-otp/package-lock.json
+
+# The market example has its own formatter and generated build files.
+examples/agent-market/

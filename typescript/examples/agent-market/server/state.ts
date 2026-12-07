@@ -5,6 +5,12 @@ import { z } from 'zod';
 import { verifyEd25519 } from './security';
 
 const operation = z.enum(['create', 'agent']);
+const lifetime = z
+  .object({
+    blockhash: z.string(),
+    observedSlot: z.number().int().nonnegative().safe(),
+  })
+  .optional();
 const step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('prepare'), operation }),
   z.object({
@@ -17,8 +23,14 @@ const step = z.discriminatedUnion('kind', [
     operation,
     transaction: z.string(),
     idempotencyKey: z.string(),
+    lifetime,
   }),
-  z.object({ kind: z.literal('confirm'), operation, signature: z.string() }),
+  z.object({
+    kind: z.literal('confirm'),
+    operation,
+    signature: z.string(),
+    lifetime,
+  }),
   z.object({ kind: z.literal('failed'), operation, signature: z.string() }),
   z.object({ kind: z.literal('verify') }),
   z.object({ kind: z.literal('ready') }),
