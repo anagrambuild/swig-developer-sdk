@@ -1,15 +1,12 @@
 use borsh::BorshDeserialize;
 use litesvm::LiteSVM;
-use solana_sdk::{
-    account::Account,
-    instruction::{AccountMeta, Instruction},
-    program_option::COption,
-    program_pack::Pack,
-    pubkey::Pubkey,
-    signature::{Keypair, Signer},
-    transaction::Transaction,
-};
-use solana_system_interface::program as system_program;
+use solana_account::Account;
+use solana_address::Address as Pubkey;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_keypair::Keypair;
+use solana_program::{program_option::COption, program_pack::Pack};
+use solana_signer::Signer;
+use solana_transaction::Transaction;
 use swig_practice_market::{instructions::MarketInstruction, market::move_prices, state::*};
 
 struct Desk {
@@ -43,7 +40,7 @@ impl Desk {
             Account {
                 lamports: 1,
                 data: vec![],
-                owner: system_program::ID,
+                owner: Pubkey::new_from_array(solana_system_interface::program::ID.to_bytes()),
                 executable: false,
                 rent_epoch: 0,
             },
@@ -65,16 +62,21 @@ impl Desk {
                 AccountMeta::new(desk.payer.pubkey(), true),
                 AccountMeta::new(market, false),
                 AccountMeta::new(mint, false),
-                AccountMeta::new_readonly(spl_token::ID, false),
-                AccountMeta::new_readonly(system_program::ID, false),
+                AccountMeta::new_readonly(Pubkey::new_from_array(spl_token::ID.to_bytes()), false),
+                AccountMeta::new_readonly(
+                    Pubkey::new_from_array(solana_system_interface::program::ID.to_bytes()),
+                    false,
+                ),
             ],
         };
         desk.send(init)?;
         let mut data = vec![0; spl_token::state::Account::LEN];
         spl_token::state::Account::pack(
             spl_token::state::Account {
-                mint,
-                owner: desk.wallet.pubkey(),
+                mint: solana_program::pubkey::Pubkey::new_from_array(mint.to_bytes()),
+                owner: solana_program::pubkey::Pubkey::new_from_array(
+                    desk.wallet.pubkey().to_bytes(),
+                ),
                 amount: 0,
                 delegate: COption::None,
                 state: spl_token::state::AccountState::Initialized,
@@ -89,7 +91,7 @@ impl Desk {
             Account {
                 lamports: 2_039_280,
                 data,
-                owner: spl_token::ID,
+                owner: Pubkey::new_from_array(spl_token::ID.to_bytes()),
                 executable: false,
                 rent_epoch: 0,
             },
@@ -127,8 +129,11 @@ impl Desk {
                 AccountMeta::new_readonly(self.market, false),
                 AccountMeta::new(self.mint, false),
                 AccountMeta::new(self.cash, false),
-                AccountMeta::new_readonly(spl_token::ID, false),
-                AccountMeta::new_readonly(system_program::ID, false),
+                AccountMeta::new_readonly(Pubkey::new_from_array(spl_token::ID.to_bytes()), false),
+                AccountMeta::new_readonly(
+                    Pubkey::new_from_array(solana_system_interface::program::ID.to_bytes()),
+                    false,
+                ),
             ],
         })
     }
@@ -155,7 +160,7 @@ impl Desk {
                 AccountMeta::new(self.market, false),
                 AccountMeta::new(self.mint, false),
                 AccountMeta::new(self.cash, false),
-                AccountMeta::new_readonly(spl_token::ID, false),
+                AccountMeta::new_readonly(Pubkey::new_from_array(spl_token::ID.to_bytes()), false),
             ],
         })
     }
@@ -288,7 +293,7 @@ fn signer_and_foreign_wallet_accounts_cannot_authorize_a_trade(
     desk.cash = Pubkey::new_unique();
     let mut cash_account = desk.svm.get_account(&original_cash).ok_or("cash missing")?;
     let mut token = spl_token::state::Account::unpack(&cash_account.data)?;
-    token.owner = desk.wallet.pubkey();
+    token.owner = solana_program::pubkey::Pubkey::new_from_array(desk.wallet.pubkey().to_bytes());
     token.amount = 0;
     spl_token::state::Account::pack(token, &mut cash_account.data)?;
     desk.svm.set_account(desk.cash, cash_account)?;
@@ -313,7 +318,10 @@ fn signer_and_foreign_wallet_accounts_cannot_authorize_a_trade(
             0 => instruction.accounts[0].is_signer = false,
             1 => instruction.accounts[1].pubkey = foreign_portfolio,
             2 => instruction.accounts[4].pubkey = foreign_cash,
-            _ => instruction.accounts[5].pubkey = system_program::ID,
+            _ => {
+                instruction.accounts[5].pubkey =
+                    Pubkey::new_from_array(solana_system_interface::program::ID.to_bytes())
+            }
         }
         let error = desk.send(instruction).err().ok_or("expected rejection")?;
         assert!(error.to_string().contains("Custom(7000)"));
@@ -332,7 +340,13 @@ fn token_program_rejection_rolls_back_the_entire_trade() -> Result<(), Box<dyn s
         .err()
         .ok_or("expected rejection")?
         .to_string();
-    assert!(error.contains("Instruction: BurnChecked"));
+    assert!(
+        error.contains(
+            "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA failed: custom program error: 0x1"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("Error: insufficient funds"), "{error}");
     assert!(error.contains("Custom(1)"));
     assert_eq!(before, watched.map(|key| desk.svm.get_account(&key)));
     desk.send(desk.trade(true, 1, u64::MAX, 1)?)?;
@@ -356,7 +370,7 @@ fn wrong_mint_cash_is_rejected_before_token_cpi() -> Result<(), Box<dyn std::err
     desk.svm.set_account(other_mint, mint)?;
     let mut account = desk.svm.get_account(&desk.cash).ok_or("cash missing")?;
     let mut token = spl_token::state::Account::unpack(&account.data)?;
-    token.mint = other_mint;
+    token.mint = solana_program::pubkey::Pubkey::new_from_array(other_mint.to_bytes());
     spl_token::state::Account::pack(token, &mut account.data)?;
     desk.svm.set_account(desk.cash, account)?;
     let watched = [
