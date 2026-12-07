@@ -55,6 +55,7 @@ test('a single server call persists the exact payload before sending and resumes
       assert.deepEqual(state.getAttempt(queued.owner)?.step, {
         ...queued.step,
         kind: 'submit',
+        lifetime: { blockhash: key.toBase58(), observedSlot: 1 },
       });
       assert.equal(payload.idempotencyKey, 'stable');
       if (++sent === 1) throw new Error('receipt unavailable');
@@ -75,6 +76,7 @@ test('a single server call persists the exact payload before sending and resumes
     kind: 'confirm',
     operation: 'create',
     signature: 'receipt',
+    lifetime: { blockhash: key.toBase58(), observedSlot: 1 },
   });
   assert.equal(sent, 2);
   assert.equal(state.getAttempt(queued.owner)?.step.kind, 'confirm');

@@ -318,3 +318,125 @@ test('resumes the exact sponsorship, binds Phantom approval, and verifies capped
     'ready',
   );
 });
+
+for (const operation of ['create', 'agent'] as const) {
+  test(`${operation} activation recovers only after finalized expiry and a second history lookup`, async () => {
+    const client = new SwigClient({ apiKey: 'test' });
+    const rpc = new Connection('http://localhost:8899');
+    spyOn(client.wallets, 'reserveAddress').mockResolvedValue({
+      network: 'devnet',
+      wallet,
+    });
+    const setup = await startReservedWalletSetup(client, args);
+    const tx = transaction(operation === 'create' ? payer : owner);
+    const blockhash = spyOn(rpc, 'isBlockhashValid').mockResolvedValue({
+      context: { slot: 100 },
+      value: true,
+    });
+    const finalized = spyOn(rpc, 'getSlot').mockResolvedValue(100);
+    const statuses = spyOn(rpc, 'getSignatureStatuses').mockResolvedValue({
+      context: { slot: 100 },
+      value: [null],
+    });
+    const sponsor = spyOn(client.transactions, 'sponsor').mockResolvedValue({
+      signature: 'receipt',
+      requestId: 'request',
+      spentByPaymaster: '1',
+    });
+    const queued = {
+      ...setup,
+      step: {
+        kind: 'queued' as const,
+        operation,
+        transaction: Buffer.from(tx.serialize()).toString('base64'),
+        idempotencyKey: 'stable-key',
+      },
+    };
+    const submit = JSON.parse(
+      JSON.stringify(await advanceReservedWalletSetup(client, rpc, queued)),
+    );
+    expect(submit.step.lifetime).toEqual({
+      blockhash: tx.message.recentBlockhash,
+      observedSlot: 100,
+    });
+    const confirm = JSON.parse(
+      JSON.stringify(await advanceReservedWalletSetup(client, rpc, submit)),
+    );
+    expect(confirm.step.lifetime).toEqual(submit.step.lifetime);
+    expect(await advanceReservedWalletSetup(client, rpc, confirm)).toEqual(
+      confirm,
+    );
+    expect(blockhash.mock.calls.at(-1)).toEqual([
+      tx.message.recentBlockhash,
+      { commitment: 'finalized', minContextSlot: 100 },
+    ]);
+
+    // The finalized bank may not have seen a newly confirmed blockhash yet.
+    finalized.mockResolvedValueOnce(99);
+    const calls = blockhash.mock.calls.length;
+    expect(await advanceReservedWalletSetup(client, rpc, confirm)).toEqual(
+      confirm,
+    );
+    expect(blockhash.mock.calls.length).toBe(calls);
+    blockhash.mockRejectedValueOnce(
+      new Error('Minimum context slot not reached'),
+    );
+    await expect(
+      advanceReservedWalletSetup(client, rpc, confirm),
+    ).rejects.toThrow('Minimum context');
+
+    blockhash.mockResolvedValue({ context: { slot: 300 }, value: false });
+    expect(
+      (await advanceReservedWalletSetup(client, rpc, confirm)).step,
+    ).toEqual({ kind: 'prepare', operation });
+    const confirmed = {
+      slot: 101,
+      confirmations: 2,
+      confirmationStatus: 'confirmed' as const,
+      err: null,
+    };
+    statuses
+      .mockResolvedValueOnce({ context: { slot: 300 }, value: [null] })
+      .mockResolvedValueOnce({ context: { slot: 300 }, value: [confirmed] });
+    expect(
+      (await advanceReservedWalletSetup(client, rpc, confirm)).step,
+    ).toEqual(
+      operation === 'create'
+        ? { kind: 'prepare', operation: 'agent' }
+        : { kind: 'verify' },
+    );
+    statuses
+      .mockResolvedValueOnce({ context: { slot: 300 }, value: [null] })
+      .mockResolvedValueOnce({
+        context: { slot: 300 },
+        value: [{ ...confirmed, confirmationStatus: 'processed' }],
+      });
+    expect(await advanceReservedWalletSetup(client, rpc, confirm)).toEqual(
+      confirm,
+    );
+    statuses
+      .mockResolvedValueOnce({ context: { slot: 300 }, value: [null] })
+      .mockResolvedValueOnce({
+        context: { slot: 300 },
+        value: [
+          { ...confirmed, err: { InstructionError: [0, 'InvalidArgument'] } },
+        ],
+      });
+    expect(
+      (await advanceReservedWalletSetup(client, rpc, confirm)).step,
+    ).toEqual({ kind: 'failed', operation, signature: 'receipt' });
+    const legacy = {
+      ...confirm,
+      step: { kind: 'confirm' as const, operation, signature: 'receipt' },
+    };
+    expect(await advanceReservedWalletSetup(client, rpc, legacy)).toEqual(
+      legacy,
+    );
+    expect(sponsor).toHaveBeenCalledTimes(1);
+    expect(
+      statuses.mock.calls.every(
+        ([, config]) => config?.searchTransactionHistory === true,
+      ),
+    ).toBe(true);
+  });
+}

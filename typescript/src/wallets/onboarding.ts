@@ -94,6 +94,8 @@ function permission(action: AddRoleAction): AgentPermission {
 }
 
 type Operation = 'create' | 'agent';
+// Retire a blockhash only after a finalized bank reaches where it was valid.
+type BlockhashLifetime = { blockhash: string; observedSlot: number };
 type Step =
   | { kind: 'prepare'; operation: Operation }
   | { kind: 'sign'; transaction: string; payer: string }
@@ -102,8 +104,14 @@ type Step =
       operation: Operation;
       transaction: string;
       idempotencyKey: string;
+      lifetime?: BlockhashLifetime;
     }
-  | { kind: 'confirm'; operation: Operation; signature: string }
+  | {
+      kind: 'confirm';
+      operation: Operation;
+      signature: string;
+      lifetime?: BlockhashLifetime;
+    }
   | { kind: 'failed'; operation: Operation; signature: string }
   | { kind: 'verify' }
   | { kind: 'ready' };
@@ -185,7 +193,10 @@ export async function startReservedWalletSetup(
  * before advancing again. Persist a submit checkpoint and immediately advance it on the server, without awaiting another user gesture. A saved submit checkpoint must replay its exact payload/key after uncertainty. */
 export async function advanceReservedWalletSetup(
   client: SwigClient,
-  rpc: Pick<Connection, 'isBlockhashValid' | 'getSignatureStatuses'>,
+  rpc: Pick<
+    Connection,
+    'isBlockhashValid' | 'getSignatureStatuses' | 'getSlot'
+  >,
   setup: ReservedWalletSetup,
   approval?: { signedTransaction: string } | { retryFailedSignature: string },
 ): Promise<ReservedWalletSetup> {
@@ -333,7 +344,14 @@ export async function advanceReservedWalletSetup(
       return {
         ...setup,
         step: valid.value
-          ? { ...step, kind: 'submit' }
+          ? {
+              ...step,
+              kind: 'submit',
+              lifetime: {
+                blockhash: tx.message.recentBlockhash,
+                observedSlot: valid.context.slot,
+              },
+            }
           : { kind: 'prepare', operation: step.operation },
       };
     }
@@ -353,6 +371,7 @@ export async function advanceReservedWalletSetup(
           kind: 'confirm',
           operation: step.operation,
           signature: receipt.signature,
+          lifetime: step.lifetime,
         },
       };
     }
@@ -360,7 +379,31 @@ export async function advanceReservedWalletSetup(
       const response = await rpc.getSignatureStatuses([step.signature], {
         searchTransactionHistory: true,
       });
-      const status = response.value[0];
+      let status = response.value[0];
+      // Legacy checkpoints lack expiry evidence and must remain pending. A null
+      // status alone never authorizes replacing a possibly accepted transaction.
+      if (!status && step.lifetime) {
+        const { blockhash, observedSlot } = step.lifetime;
+        if ((await rpc.getSlot('finalized')) < observedSlot) return setup;
+        const valid = await rpc.isBlockhashValid(blockhash, {
+          commitment: 'finalized',
+          minContextSlot: observedSlot,
+        });
+        if (!valid.value) {
+          // Reconcile again after proving expiry; the first lookup may have raced
+          // a late confirmation. A processed result must remain pending too.
+          status = (
+            await rpc.getSignatureStatuses([step.signature], {
+              searchTransactionHistory: true,
+            })
+          ).value[0];
+          if (!status)
+            return {
+              ...setup,
+              step: { kind: 'prepare', operation: step.operation },
+            };
+        }
+      }
       if (
         !status ||
         (status.confirmationStatus !== 'confirmed' &&
