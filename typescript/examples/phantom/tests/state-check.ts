@@ -91,37 +91,50 @@ test('wrong key, altered message and expired login cannot authenticate', () => {
   }
 });
 
-test('reservation, transaction and idempotency key survive a process restart', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'swig-demo-test-'));
-  const path = join(directory, 'state.sqlite');
-  const attempt: ReservedWalletSetup = {
-    owner: 'test-owner',
-    agent: 'agent',
-    policyId: 'policy',
-    network: 'devnet',
-    walletAddress: 'wallet',
-    swigConfigAddress: 'config',
-    salt: 'aa'.repeat(32),
-    permissions: [{ type: 'programAll' }],
-    step: {
-      kind: 'submit',
-      operation: 'agent',
-      transaction: 'signed',
-      idempotencyKey: 'same-key',
-    },
-  };
-  try {
-    const state = new DemoState(path);
-    state.saveAttempt(attempt);
-    state.db.close();
-    const restarted = new DemoState(path);
-    try {
-      assert.deepEqual(restarted.getAttempt('test-owner'), attempt);
-      assert.equal(restarted.getAttempt('another-owner'), null);
-    } finally {
-      restarted.db.close();
-    }
-  } finally {
-    rmSync(directory, { recursive: true });
+for (const operation of ['create', 'agent'] as const) {
+  for (const kind of ['submit', 'confirm'] as const) {
+    test(`${operation} ${kind} checkpoint and expiry evidence survive a process restart`, () => {
+      const directory = mkdtempSync(join(tmpdir(), 'swig-demo-test-'));
+      const path = join(directory, 'state.sqlite');
+      const attempt: ReservedWalletSetup = {
+        owner: 'test-owner',
+        agent: 'agent',
+        policyId: 'policy',
+        network: 'devnet',
+        walletAddress: 'wallet',
+        swigConfigAddress: 'config',
+        salt: 'aa'.repeat(32),
+        permissions: [{ type: 'programAll' }],
+        step:
+          kind === 'submit'
+            ? {
+                kind,
+                operation,
+                transaction: 'signed',
+                idempotencyKey: 'same-key',
+                lifetime: { blockhash: 'hash', observedSlot: 100 },
+              }
+            : {
+                kind,
+                operation,
+                signature: 'receipt',
+                lifetime: { blockhash: 'hash', observedSlot: 100 },
+              },
+      };
+      try {
+        const state = new DemoState(path);
+        state.saveAttempt(attempt);
+        state.db.close();
+        const restarted = new DemoState(path);
+        try {
+          assert.deepEqual(restarted.getAttempt('test-owner'), attempt);
+          assert.equal(restarted.getAttempt('another-owner'), null);
+        } finally {
+          restarted.db.close();
+        }
+      } finally {
+        rmSync(directory, { recursive: true });
+      }
+    });
   }
-});
+}
