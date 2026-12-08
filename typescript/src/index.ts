@@ -18,6 +18,7 @@ export {
   redirectToOneBusinessGrantAccess,
 } from './one-business/index.js';
 export { ParticipantSetsClient } from './participant-sets/index.js';
+export type { DefaultPaymaster } from './paymaster/client.js';
 export { PaymasterClient } from './paymaster/index.js';
 export { RampClient } from './ramp/index.js';
 export { SwigClient } from './server/typescript/index.js';
@@ -201,6 +202,8 @@ export type {
   RecentProjectWallet,
 } from './types/project.js';
 
+export { PaymentSchedulesClient } from './payment-schedules/index.js';
+export type * from './payment-schedules/types.js';
 export { RoleTemplatesClient } from './policy-templates/roles.js';
 export { WalletTemplatesClient } from './policy-templates/wallets.js';
 export type {

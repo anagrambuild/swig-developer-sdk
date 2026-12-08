@@ -10,11 +10,41 @@ import type {
   PaymasterKindWire,
 } from '../types/index.js';
 
+export interface DefaultPaymaster {
+  paymasterId: string;
+  address: string;
+}
+
 export class PaymasterClient {
   constructor(
     private readonly http: HttpClient,
     private readonly defaultNetwork?: Network,
   ) {}
+
+  /** Read the organization's configured default without provisioning a payer. */
+  getDefault = async (): Promise<DefaultPaymaster | null> => {
+    return parseDefaultPaymaster(
+      await this.http.get<unknown>('/paymaster/api/default'),
+    );
+  };
+
+  /** Select an existing organization payer for future unprepared payments. */
+  setDefault = async (args: {
+    paymasterId: string;
+  }): Promise<DefaultPaymaster> => {
+    if (typeof args.paymasterId !== 'string' || !args.paymasterId) {
+      throw new Error('paymasterId is required');
+    }
+    const selected = parseDefaultPaymaster(
+      await this.http.put<unknown>('/paymaster/api/default', args),
+    );
+    if (!selected || selected.paymasterId !== args.paymasterId) {
+      throw new Error(
+        'Default paymaster selection response does not match the request',
+      );
+    }
+    return selected;
+  };
 
   /** Reuse the organization's API paymaster, or create its first one. Does not fund it. */
   getOrCreate = async (): Promise<ApiPaymaster> => {
@@ -64,6 +94,31 @@ export class PaymasterClient {
     args: Omit<GetPaymasterBalanceArgs, 'kind'> = {},
   ): Promise<PaymasterBalance> => {
     return this.getBalance({ ...args, kind: 'idp' });
+  };
+}
+
+function parseDefaultPaymaster(response: unknown): DefaultPaymaster | null {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    throw new Error('Default paymaster response is invalid');
+  }
+  if (!('paymaster' in response) || response.paymaster === null) return null;
+  const payer = response.paymaster;
+  if (
+    !payer ||
+    typeof payer !== 'object' ||
+    Array.isArray(payer) ||
+    !('paymasterId' in payer) ||
+    typeof payer.paymasterId !== 'string' ||
+    !payer.paymasterId ||
+    !('address' in payer) ||
+    typeof payer.address !== 'string' ||
+    !payer.address
+  ) {
+    throw new Error('Default paymaster response is invalid');
+  }
+  return {
+    paymasterId: payer.paymasterId,
+    address: new PublicKey(payer.address).toBase58(),
   };
 }
 

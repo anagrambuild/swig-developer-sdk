@@ -53,6 +53,14 @@ export class HttpClient {
     );
   };
 
+  put = async <TResponse>(path: string, body: unknown): Promise<TResponse> => {
+    return this.#request<TResponse>(
+      path,
+      { method: 'PUT', body: JSON.stringify(body) },
+      false,
+    );
+  };
+
   #request = async <TResponse>(
     path: string,
     init: RequestInit,
