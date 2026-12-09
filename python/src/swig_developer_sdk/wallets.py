@@ -238,6 +238,21 @@ class SubAccountAction:
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class OracleLimitAction:
+    """A USD budget in micro-USD (1 USD is 1,000,000)."""
+
+    amount: Amount
+
+
+@dataclass(frozen=True, slots=True)
+class OracleRecurringLimitAction:
+    """A micro-USD budget that refills once `window` slots have passed."""
+
+    recurring_amount: Amount
+    window: Amount
+
+
 AddRoleAction: TypeAlias = (
     AllAction
     | AllButManageAuthorityAction
@@ -257,6 +272,8 @@ AddRoleAction: TypeAlias = (
     | StakeRecurringLimitAction
     | StakeAllAction
     | SubAccountAction
+    | OracleLimitAction
+    | OracleRecurringLimitAction
 )
 
 
@@ -2034,6 +2051,15 @@ def _add_role_action_to_wire(action: AddRoleAction) -> dict[str, object]:
         return {"stakeAll": {}}
     if isinstance(action, SubAccountAction):
         return {"subAccount": {}}
+    if isinstance(action, OracleLimitAction):
+        return {"oracleLimit": {"amount": normalize_amount(action.amount)}}
+    if isinstance(action, OracleRecurringLimitAction):
+        return {
+            "oracleRecurringLimit": {
+                "recurringAmount": normalize_amount(action.recurring_amount),
+                "window": normalize_amount(action.window),
+            }
+        }
     raise TypeError("Unsupported add role action")
 
 
