@@ -343,6 +343,8 @@ export function validateRequiredActions(
   if (asset.kind === 'nativeSol') {
     if (programId !== SystemProgram.programId.toBase58())
       throw new Error('Unexpected transfer program');
+    if (result.destinationAddress !== recipientOwner)
+      throw new Error('SOL destination does not match the recipient');
   } else {
     if (
       ![

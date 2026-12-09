@@ -106,6 +106,49 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
   });
 });
 
+test.each(['oneTime', 'monthly'] as const)(
+  'rejects a SOL destination that differs from the requested recipient (%s)',
+  async (cadence) => {
+    const recurring = cadence === 'monthly';
+    const { client } = fixture({
+      schedule: {
+        ...schedule(),
+        destinationAddress: mint,
+        terms: {
+          ...schedule().terms,
+          cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
+          spendingWindowSlots: recurring ? '100' : undefined,
+        },
+      },
+      requiredRoleActions: [
+        recurring
+          ? {
+              solRecurringDestinationLimit: {
+                recurringAmount: huge.toString(),
+                window: '100',
+                destination: mint,
+              },
+            }
+          : {
+              solDestinationLimit: {
+                amount: huge.toString(),
+                destination: mint,
+              },
+            },
+        { program: { programId: address } },
+      ],
+    });
+    await expect(
+      client.paymentSchedules.create({
+        ...args,
+        ...(recurring
+          ? { cadence: 'monthly', spendingWindowSlots: 100n }
+          : { cadence: 'oneTime', spendingWindowSlots: undefined }),
+      }),
+    ).rejects.toThrow('SOL destination does not match the recipient');
+  },
+);
+
 test.each([TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID])(
   'supports only the matching token transfer program (%s)',
   async (program) => {
