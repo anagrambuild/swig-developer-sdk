@@ -6,7 +6,7 @@ use crate::{
         types::{authority::WalletAuthority as ApiWalletAuthority, swap::SwapRequest},
     },
     http::HttpError,
-    PreparedTransaction, WalletClient,
+    BackendRefusal, PreparedTransaction, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -74,6 +74,9 @@ pub enum PrepareSwapError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -149,6 +152,7 @@ impl WalletClient {
                     PrepareSwapError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => PrepareSwapError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareSwapError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition

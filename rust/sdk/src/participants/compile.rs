@@ -11,7 +11,8 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    Network, ParticipantApproval, PreparedTransaction, WalletAddressInfo, WalletClient,
+    BackendRefusal, Network, ParticipantApproval, PreparedTransaction, WalletAddressInfo,
+    WalletClient,
 };
 use solana_transaction::versioned::VersionedTransaction;
 use std::collections::BTreeSet;
@@ -61,6 +62,9 @@ pub enum CompileParticipantSetApprovalsError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -132,6 +136,7 @@ impl WalletClient {
                     CompileParticipantSetApprovalsError::CompilationRejected
                 }
                 HttpError::Unavailable => CompileParticipantSetApprovalsError::ServiceUnavailable,
+                HttpError::Refused(reason) => CompileParticipantSetApprovalsError::Refused(reason),
                 HttpError::InvalidResponse(message) => {
                     CompileParticipantSetApprovalsError::InvalidResponse(message)
                 }

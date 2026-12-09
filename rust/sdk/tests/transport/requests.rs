@@ -5,9 +5,11 @@ use reqwest::{
     Body, Method, Response,
 };
 
+use serde_json::json;
+
 use crate::{
     http::{HttpClient, HttpError},
-    ClientError, HttpConfig,
+    BackendRefusal, ClientError, HttpConfig,
 };
 
 fn client(max_retries: u32) -> Result<HttpClient, ClientError> {
@@ -500,6 +502,88 @@ async fn recognized_rpc_codes_use_the_same_mapping_in_supported_body_shapes(
             }
         }
     }
+    Ok(())
+}
+
+async fn rpc_failure(body: serde_json::Value) -> Result<HttpError, Box<dyn Error>> {
+    let client = client(0)?;
+    client
+        .test
+        .lock()
+        .map_err(|_| "poisoned transport")?
+        .responses
+        .push_back(Ok(response(400, body.to_string().into_bytes())?));
+    client
+        .post("/wallet/prepare", Vec::new())
+        .await
+        .err()
+        .ok_or_else(|| "expected a failure".into())
+}
+
+#[tokio::test]
+async fn failed_preconditions_name_the_refusal_their_message_starts_with(
+) -> Result<(), Box<dyn Error>> {
+    for (token, expected) in [
+        (
+            "oracle_limit_mainnet_unsupported",
+            BackendRefusal::OracleLimitMainnetUnsupported,
+        ),
+        (
+            "oracle_limit_participant_set_unsupported",
+            BackendRefusal::OracleLimitParticipantSetUnsupported,
+        ),
+        (
+            "oracle_limit_operation_unsupported",
+            BackendRefusal::OracleLimitOperationUnsupported,
+        ),
+        (
+            "developer_account_missing",
+            BackendRefusal::DeveloperAccountMissing,
+        ),
+        (
+            "developer_tier_insufficient",
+            BackendRefusal::DeveloperTierInsufficient,
+        ),
+        (
+            "developer_account_expired",
+            BackendRefusal::DeveloperAccountExpired,
+        ),
+        (
+            "developer_signer_unset",
+            BackendRefusal::DeveloperSignerUnset,
+        ),
+    ] {
+        let message = format!("{token}: private upstream text");
+        for body in [
+            json!({"error_code": "HTTP_400", "code": 9, "message": message, "details": []}),
+            json!({"code": "FAILED_PRECONDITION", "message": message}),
+            json!({"error": {"code": 9, "message": message}}),
+        ] {
+            let error = rpc_failure(body).await?;
+            assert!(matches!(error, HttpError::Refused(reason) if reason == expected));
+            assert!(!format!("{error:?} {error}").contains("private upstream text"));
+        }
+    }
+
+    for body in [
+        json!({"code": 9, "message": "developer_signer_unset"}),
+        json!({"code": 9, "message": "developer_signer_unset:no space"}),
+        json!({"code": 9, "message": "wallet not found: developer_signer_unset: later"}),
+        json!({"code": 9, "message": "DEVELOPER_SIGNER_UNSET: upper case"}),
+        json!({"code": 9, "message": ["developer_signer_unset: in a list"]}),
+        json!({"code": 9, "message": null}),
+        json!({"code": 9}),
+    ] {
+        assert!(matches!(
+            rpc_failure(body).await?,
+            HttpError::FailedPrecondition
+        ));
+    }
+    // Only FAILED_PRECONDITION carries a refusal.
+    assert!(matches!(
+        rpc_failure(json!({"code": 3, "message": "developer_signer_unset: wrong code"})).await?,
+        HttpError::InvalidArgument
+    ));
     Ok(())
 }
 

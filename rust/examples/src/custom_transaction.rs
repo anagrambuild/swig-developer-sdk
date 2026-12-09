@@ -13,7 +13,7 @@ use solana_signature::Signature;
 use solana_signer::{null_signer::NullSigner, Signer};
 use solana_transaction::versioned::VersionedTransaction;
 use swig_developer_sdk::{
-    ClientConfig, Instruction, Network, PaymasterClient, PrepareCreateWalletArgs,
+    ClientConfig, Instruction, Network, OracleQuoteMode, PaymasterClient, PrepareCreateWalletArgs,
     PrepareTransactionArgs, PreparedTransaction, SponsorSignedTransactionArgs, WalletAddressInfo,
     WalletAuthority, WalletClient,
 };
@@ -82,6 +82,7 @@ pub async fn example() -> Result<()> {
             requester_authority: authority,
             instructions: vec![memo],
             address_lookup_table_accounts: vec![],
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     let transaction = sign_prepared_transaction(prepared, &signer, fee_payer)?;

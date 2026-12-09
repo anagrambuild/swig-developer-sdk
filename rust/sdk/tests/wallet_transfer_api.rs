@@ -1,7 +1,7 @@
 use solana_pubkey::Pubkey;
 use std::error::Error;
 use swig_developer_sdk::{
-    ClientConfig, Network, PrepareTransferSolArgs, PrepareTransferSolError,
+    ClientConfig, Network, OracleQuoteMode, PrepareTransferSolArgs, PrepareTransferSolError,
     PrepareTransferTokenArgs, PrepareTransferTokenError, PreparedTransaction, WalletAuthority,
     WalletClient,
 };
@@ -20,6 +20,7 @@ async fn documented_transfer_calls_are_public() -> Result<(), Box<dyn Error>> {
             destination: Pubkey::new_from_array([2; 32]),
             amount: 0,
             requester_authority: WalletAuthority::Ed25519 { public_key },
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await;
     assert!(matches!(sol, Err(PrepareTransferSolError::InvalidAmount)));
@@ -32,6 +33,7 @@ async fn documented_transfer_calls_are_public() -> Result<(), Box<dyn Error>> {
             destination_owner: Pubkey::new_from_array([2; 32]),
             amount: 0,
             requester_authority: WalletAuthority::Ed25519 { public_key },
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await;
     assert!(matches!(

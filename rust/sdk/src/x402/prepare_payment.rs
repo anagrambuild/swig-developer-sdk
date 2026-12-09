@@ -14,7 +14,7 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    Network, PreparedTransaction, WalletAuthority, WalletClient,
+    BackendRefusal, Network, PreparedTransaction, WalletAuthority, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -51,6 +51,8 @@ pub enum PrepareX402PaymentError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -175,6 +177,7 @@ impl WalletClient {
                         PrepareX402PaymentError::InvalidInput("service rejected payment input")
                     }
                     HttpError::Unavailable => PrepareX402PaymentError::ServiceUnavailable,
+                    HttpError::Refused(reason) => PrepareX402PaymentError::Refused(reason),
                     _ => PrepareX402PaymentError::UnexpectedServiceFailure,
                 })?;
         let (prepared_transaction, accepted_index) = normalize_prepare_x402_response(

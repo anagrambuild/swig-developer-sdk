@@ -69,6 +69,7 @@ fn prepared(message: VersionedMessage) -> PreparedTransaction {
         recent_blockhash: Some(BLOCKHASH),
         signature_requests: vec![],
         participant_set_approval_plan: None,
+        oracle_quote_requirement: None,
         oracle_quote: None,
     }
 }

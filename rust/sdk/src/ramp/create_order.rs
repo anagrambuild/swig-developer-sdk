@@ -8,7 +8,8 @@ use crate::{
         },
     },
     http::HttpError,
-    RampClient, RampEnvironment, RampLocation, RampOrder, RampOrderRequest, RampRoute,
+    BackendRefusal, RampClient, RampEnvironment, RampLocation, RampOrder, RampOrderRequest,
+    RampRoute,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -56,6 +57,9 @@ pub enum CreateRampOrderError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -117,6 +121,7 @@ impl RampClient {
                     request_id: args.request_id.clone(),
                 },
                 HttpError::Unavailable => CreateRampOrderError::ServiceUnavailable,
+                HttpError::Refused(reason) => CreateRampOrderError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::FailedPrecondition
                 | HttpError::Aborted

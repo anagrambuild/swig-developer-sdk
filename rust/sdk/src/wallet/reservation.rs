@@ -2,7 +2,7 @@ use super::prepared::normalize_batch;
 use crate::{
     api::{error::ApiConversionError, types::authority::WalletAuthority as ApiWalletAuthority},
     http::HttpError,
-    Network, WalletAddressInfo, WalletAuthority, WalletClient, WalletCreation,
+    BackendRefusal, Network, WalletAddressInfo, WalletAuthority, WalletClient, WalletCreation,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -51,6 +51,8 @@ pub enum WalletReservationError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -153,6 +155,7 @@ impl From<HttpError> for WalletReservationError {
             HttpError::PermissionDenied => Self::PermissionDenied,
             HttpError::InvalidArgument => Self::InvalidInput("service rejected the request"),
             HttpError::Unavailable => Self::ServiceUnavailable,
+            HttpError::Refused(reason) => Self::Refused(reason),
             _ => Self::UnexpectedServiceFailure,
         }
     }

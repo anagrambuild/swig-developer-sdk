@@ -1,4 +1,4 @@
-use crate::{http::HttpError, CryptoAsset, RampClient, RampEnvironment};
+use crate::{http::HttpError, BackendRefusal, CryptoAsset, RampClient, RampEnvironment};
 use thiserror::Error;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum RampDirection {
@@ -75,6 +75,9 @@ pub enum GetRampOptionsError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -131,6 +134,7 @@ impl RampClient {
                     GetRampOptionsError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => GetRampOptionsError::ServiceUnavailable,
+                HttpError::Refused(reason) => GetRampOptionsError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition

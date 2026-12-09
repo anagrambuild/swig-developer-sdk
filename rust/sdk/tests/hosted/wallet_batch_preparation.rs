@@ -54,6 +54,7 @@ fn batch() -> PrepareTransfersArgs {
             destination: key(2),
             amount: 1,
         }],
+        oracle_quote: OracleQuoteMode::Auto,
     }
 }
 
@@ -411,6 +412,7 @@ async fn prepare_preserves_operation_order_and_requires_one_transaction(
                     amount: u64::MAX,
                 },
             ],
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     let transport = client

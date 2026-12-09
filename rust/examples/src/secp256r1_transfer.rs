@@ -12,9 +12,9 @@ use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use swig_developer_sdk::{
-    ClientConfig, Network, PaymasterClient, PrepareCreateWalletArgs, PrepareTransferSolArgs,
-    Secp256r1TransactionSigner, SponsorSignedTransactionArgs, TransactionSigner, WalletAddressInfo,
-    WalletAuthority, WalletClient,
+    ClientConfig, Network, OracleQuoteMode, PaymasterClient, PrepareCreateWalletArgs,
+    PrepareTransferSolArgs, Secp256r1TransactionSigner, SponsorSignedTransactionArgs,
+    TransactionSigner, WalletAddressInfo, WalletAuthority, WalletClient,
 };
 
 const SWIG_PROGRAM_ID: Pubkey = pubkey!("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
@@ -121,6 +121,7 @@ pub async fn example() -> Result<()> {
             requester_authority: authority,
             destination,
             amount,
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     ensure!(

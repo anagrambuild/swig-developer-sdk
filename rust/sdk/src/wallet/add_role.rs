@@ -6,7 +6,7 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    PreparedTransaction, WalletClient,
+    BackendRefusal, PreparedTransaction, WalletClient,
 };
 use crate::{WalletAuthority, WalletPermission};
 use solana_pubkey::Pubkey;
@@ -46,6 +46,9 @@ pub enum PrepareAddRoleError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -111,6 +114,7 @@ impl WalletClient {
                         PrepareAddRoleError::InvalidInput("service rejected the request")
                     }
                     HttpError::Unavailable => PrepareAddRoleError::ServiceUnavailable,
+                    HttpError::Refused(reason) => PrepareAddRoleError::Refused(reason),
                     HttpError::NotFound
                     | HttpError::AlreadyExists
                     | HttpError::FailedPrecondition

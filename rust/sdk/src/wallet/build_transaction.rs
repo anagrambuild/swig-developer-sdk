@@ -12,7 +12,7 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    PreparedTransaction, WalletClient,
+    BackendRefusal, OracleQuoteError, OracleQuoteMode, PreparedTransaction, WalletClient,
 };
 use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
@@ -25,6 +25,7 @@ pub struct PrepareTransactionArgs {
     pub requester_authority: WalletAuthority,
     pub instructions: Vec<Instruction>,
     pub address_lookup_table_accounts: Vec<Pubkey>,
+    pub oracle_quote: OracleQuoteMode,
 }
 
 #[derive(Debug, Error)]
@@ -52,10 +53,17 @@ pub enum PrepareTransactionError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
+
+    #[error(transparent)]
+    OracleQuote(OracleQuoteError),
 }
 
 impl WalletClient {
-    /// Prepares custom instructions for execution through the wallet.
+    /// Prepares custom instructions for execution through the wallet. A role with an oracle
+    /// USD limit gets a fresh quote attached unless `oracle_quote` is `Defer`.
     pub async fn prepare_transaction(
         &self,
         args: PrepareTransactionArgs,
@@ -166,6 +174,7 @@ impl WalletClient {
                         PrepareTransactionError::InvalidInput("service rejected the request")
                     }
                     HttpError::Unavailable => PrepareTransactionError::ServiceUnavailable,
+                    HttpError::Refused(reason) => PrepareTransactionError::Refused(reason),
                     HttpError::NotFound
                     | HttpError::AlreadyExists
                     | HttpError::FailedPrecondition
@@ -185,6 +194,9 @@ impl WalletClient {
                 PrepareTransactionError::InvalidResponse(message)
             },
         )?;
-        Ok(prepared)
+        // The instructions are the developer's own, so no mint is checked against the quote.
+        self.quote_prepared(prepared, args.oracle_quote, &[])
+            .await
+            .map_err(PrepareTransactionError::OracleQuote)
     }
 }

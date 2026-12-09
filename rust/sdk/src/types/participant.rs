@@ -19,14 +19,14 @@ pub enum ParticipantApproval {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ParticipantApprovalRequest {
     pub member_index: u32,
     pub authority: WalletAuthority,
     pub challenge: [u8; 32],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ParticipantSetApprovalPlan {
     pub participant_set_address: Pubkey,
     pub role_id: u32,

@@ -1,8 +1,8 @@
 use solana_pubkey::Pubkey;
 use std::error::Error;
 use swig_developer_sdk::{
-    ClientConfig, Instruction, Network, PrepareTransactionArgs, PrepareTransactionError,
-    PreparedTransaction, WalletAuthority, WalletClient,
+    ClientConfig, Instruction, Network, OracleQuoteMode, PrepareTransactionArgs,
+    PrepareTransactionError, PreparedTransaction, WalletAuthority, WalletClient,
 };
 
 #[tokio::test]
@@ -20,6 +20,7 @@ async fn documented_transaction_preparation_call_is_public() -> Result<(), Box<d
             requester_authority: WalletAuthority::Ed25519 { public_key },
             instructions,
             address_lookup_table_accounts: Vec::new(),
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await;
     assert!(matches!(

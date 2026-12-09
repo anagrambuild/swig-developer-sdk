@@ -1,9 +1,10 @@
 pub use solana_hash::Hash as RecentBlockhash;
+use solana_pubkey::Pubkey;
 use solana_transaction::versioned::VersionedTransaction;
 
 use crate::{Network, OracleQuote, ParticipantSetApprovalPlan, WalletAddressInfo, WalletAuthority};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ClientSignatureRequest {
     pub authority: WalletAuthority,
     pub message_hash: [u8; 32],
@@ -78,7 +79,7 @@ pub(crate) fn decode_hex32(value: &str) -> Result<[u8; 32], ApiConversionError> 
 #[cfg(test)]
 #[path = "../../tests/api/transaction.rs"]
 pub(crate) mod tests;
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PreparedTransaction {
     pub transaction: VersionedTransaction,
     pub wallet: Option<WalletAddressInfo>,
@@ -87,12 +88,48 @@ pub struct PreparedTransaction {
     pub recent_blockhash: Option<RecentBlockhash>,
     pub signature_requests: Vec<ClientSignatureRequest>,
     pub participant_set_approval_plan: Option<ParticipantSetApprovalPlan>,
+    /// Set when the requester role has an oracle USD limit: the transaction needs a quote.
+    pub oracle_quote_requirement: Option<OracleQuoteRequirement>,
     /// The quote `attach_oracle_quote` placed in the transaction; `None` as prepared.
     pub oracle_quote: Option<OracleQuote>,
 }
 
+/// The backend ended the SignV2 with the instructions sysvar, the Developer Account and the
+/// developer signer, and the transaction needs a quote for these accounts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OracleQuoteRequirement {
+    pub swig_config_address: Pubkey,
+    /// The SignV2's writable accounts, sent to the quote service.
+    pub writable_accounts: Vec<Pubkey>,
+    pub developer_account: Pubkey,
+    /// Signs the transaction: the paymaster when it is also the fee payer, otherwise your key.
+    pub developer_signer: Pubkey,
+}
+
+impl TryFrom<ApiOracleQuoteRequirement> for OracleQuoteRequirement {
+    type Error = ApiConversionError;
+
+    fn try_from(value: ApiOracleQuoteRequirement) -> Result<Self, Self::Error> {
+        if !(1..=100).contains(&value.writable_accounts.len()) {
+            return Err(ApiConversionError::Invalid(
+                "oracle quote requirement must list 1 to 100 writable accounts",
+            ));
+        }
+        Ok(Self {
+            swig_config_address: value.swig_config_address,
+            writable_accounts: value.writable_accounts,
+            developer_account: value.developer_account,
+            developer_signer: value.developer_signer,
+        })
+    }
+}
+
 use crate::api::types::{
-    encoding::TransactionEncoding, transaction::PreparedTransaction as ApiPreparedTransaction,
+    encoding::TransactionEncoding,
+    transaction::{
+        OracleQuoteRequirement as ApiOracleQuoteRequirement,
+        PreparedTransaction as ApiPreparedTransaction,
+    },
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bincode::Options;
@@ -159,6 +196,10 @@ impl TryFrom<ApiPreparedTransaction> for PreparedTransaction {
                 .participant_set_approval_plan
                 .map(TryInto::try_into)
                 .transpose()?,
+            oracle_quote_requirement: value
+                .oracle_quote_requirement
+                .map(TryInto::try_into)
+                .transpose()?,
             oracle_quote: None,
         })
     }
@@ -185,6 +226,7 @@ impl TryFrom<PreparedTransaction> for ApiPreparedTransaction {
                 .participant_set_approval_plan
                 .map(TryInto::try_into)
                 .transpose()?,
+            oracle_quote_requirement: None,
         })
     }
 }

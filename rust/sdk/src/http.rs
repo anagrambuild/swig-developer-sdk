@@ -255,6 +255,8 @@ pub(crate) enum HttpError {
     AlreadyExists,
     #[error("precondition failed")]
     FailedPrecondition,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
     #[error("operation aborted")]
     Aborted,
     #[error("resource exhausted")]
@@ -263,6 +265,26 @@ pub(crate) enum HttpError {
     Unavailable,
     #[error("unexpected HTTP status {0}")]
     UnexpectedStatus(u16),
+}
+
+/// Why the backend refused a request: the reason token that starts the message of its
+/// FAILED_PRECONDITION answer, as in `developer_signer_unset: register a developer signer`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum BackendRefusal {
+    #[error("oracle USD limits are available on devnet only for now")]
+    OracleLimitMainnetUnsupported,
+    #[error("a ParticipantSet role cannot spend from an oracle USD limit yet")]
+    OracleLimitParticipantSetUnsupported,
+    #[error("this operation cannot spend from an oracle USD limit yet")]
+    OracleLimitOperationUnsupported,
+    #[error("the organization has no Developer Account")]
+    DeveloperAccountMissing,
+    #[error("oracle USD limits need a Pro, Ultra or Enterprise plan")]
+    DeveloperTierInsufficient,
+    #[error("the organization's Developer Account has expired; renew the plan")]
+    DeveloperAccountExpired,
+    #[error("register a developer signer for the Developer Account in the dashboard")]
+    DeveloperSignerUnset,
 }
 
 async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, HttpError> {
@@ -292,6 +314,8 @@ enum ErrorResponse {
 #[derive(Deserialize)]
 struct RpcError {
     code: RpcCode,
+    // Any JSON value, so a message that is not text still leaves the code readable.
+    message: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -326,24 +350,34 @@ async fn response_error(response: Response) -> HttpError {
             }
             serde_json::from_slice::<ErrorResponse>(&bytes)
         });
-    let body_code = match decoded {
-        Ok(ErrorResponse::Envelope { error } | ErrorResponse::Direct(error)) => match error.code {
-            RpcCode::Number(code) => Some(code),
-            RpcCode::Name(name) => match name.as_str() {
-                "3" | "INVALID_ARGUMENT" => Some(3),
-                "5" | "NOT_FOUND" => Some(5),
-                "6" | "ALREADY_EXISTS" => Some(6),
-                "7" | "PERMISSION_DENIED" => Some(7),
-                "8" | "RESOURCE_EXHAUSTED" => Some(8),
-                "9" | "FAILED_PRECONDITION" => Some(9),
-                "10" | "ABORTED" => Some(10),
-                "14" | "UNAVAILABLE" => Some(14),
-                "16" | "UNAUTHENTICATED" => Some(16),
-                _ => None,
-            },
-        },
-        Err(_) => None,
+    let (body_code, message) = match decoded {
+        Ok(ErrorResponse::Envelope { error } | ErrorResponse::Direct(error)) => {
+            let code = match error.code {
+                RpcCode::Number(code) => Some(code),
+                RpcCode::Name(name) => match name.as_str() {
+                    "3" | "INVALID_ARGUMENT" => Some(3),
+                    "5" | "NOT_FOUND" => Some(5),
+                    "6" | "ALREADY_EXISTS" => Some(6),
+                    "7" | "PERMISSION_DENIED" => Some(7),
+                    "8" | "RESOURCE_EXHAUSTED" => Some(8),
+                    "9" | "FAILED_PRECONDITION" => Some(9),
+                    "10" | "ABORTED" => Some(10),
+                    "14" | "UNAVAILABLE" => Some(14),
+                    "16" | "UNAUTHENTICATED" => Some(16),
+                    _ => None,
+                },
+            };
+            (code, error.message)
+        }
+        Err(_) => (None, None),
     };
+    let refused = match (body_code, message) {
+        (Some(9), Some(serde_json::Value::String(message))) => refusal(&message),
+        _ => None,
+    };
+    if let Some(reason) = refused {
+        return HttpError::Refused(reason);
+    }
     if let Some(error) = body_code.and_then(rpc_error) {
         return error;
     }
@@ -366,6 +400,23 @@ fn rpc_error(code: u32) -> Option<HttpError> {
         10 => HttpError::Aborted,
         14 => HttpError::Unavailable,
         16 => HttpError::Unauthenticated,
+        _ => return None,
+    })
+}
+
+/// The reason token before the first `": "` of a FAILED_PRECONDITION message.
+fn refusal(message: &str) -> Option<BackendRefusal> {
+    let (token, _) = message.split_once(": ")?;
+    Some(match token {
+        "oracle_limit_mainnet_unsupported" => BackendRefusal::OracleLimitMainnetUnsupported,
+        "oracle_limit_participant_set_unsupported" => {
+            BackendRefusal::OracleLimitParticipantSetUnsupported
+        }
+        "oracle_limit_operation_unsupported" => BackendRefusal::OracleLimitOperationUnsupported,
+        "developer_account_missing" => BackendRefusal::DeveloperAccountMissing,
+        "developer_tier_insufficient" => BackendRefusal::DeveloperTierInsufficient,
+        "developer_account_expired" => BackendRefusal::DeveloperAccountExpired,
+        "developer_signer_unset" => BackendRefusal::DeveloperSignerUnset,
         _ => return None,
     })
 }

@@ -4,7 +4,8 @@ use thiserror::Error;
 use crate::{
     api::{list_roles::list_roles, types::role::RoleList},
     http::HttpError,
-    SwigRole, SwigRoleAction, SwigRoleAuthority, SwigRoleList, SwigRolePermission, WalletClient,
+    BackendRefusal, SwigRole, SwigRoleAction, SwigRoleAuthority, SwigRoleList, SwigRolePermission,
+    WalletClient,
 };
 
 /// Failures returned by `list_roles`.
@@ -33,6 +34,9 @@ pub enum ListRolesError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -56,6 +60,7 @@ impl WalletClient {
                     ListRolesError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => ListRolesError::ServiceUnavailable,
+                HttpError::Refused(reason) => ListRolesError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition

@@ -2,7 +2,8 @@ use solana_transaction::versioned::VersionedTransaction;
 use thiserror::Error;
 
 use crate::{
-    api::sign::sign, http::HttpError, types::transaction::decode_transaction_bytes, PaymasterClient,
+    api::sign::sign, http::HttpError, types::transaction::decode_transaction_bytes, BackendRefusal,
+    PaymasterClient,
 };
 
 pub struct SignTransactionArgs {
@@ -39,6 +40,8 @@ pub enum PaymasterSignError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl PaymasterClient {
@@ -74,6 +77,7 @@ impl PaymasterClient {
                 HttpError::FailedPrecondition => PaymasterSignError::FailedPrecondition,
                 HttpError::ResourceExhausted => PaymasterSignError::ResourceExhausted,
                 HttpError::Unavailable => PaymasterSignError::ServiceUnavailable,
+                HttpError::Refused(reason) => PaymasterSignError::Refused(reason),
                 HttpError::AlreadyExists | HttpError::Aborted | HttpError::UnexpectedStatus(_) => {
                     PaymasterSignError::UnexpectedServiceFailure
                 }

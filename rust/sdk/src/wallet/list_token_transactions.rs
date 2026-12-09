@@ -11,7 +11,8 @@ use crate::{
     },
     http::HttpError,
     types::assets::NormalizedAsset,
-    AssetTransfer, TransactionDirection, WalletClient, WalletTransaction, WalletTransactionList,
+    AssetTransfer, BackendRefusal, TransactionDirection, WalletClient, WalletTransaction,
+    WalletTransactionList,
 };
 
 #[derive(Clone)]
@@ -46,6 +47,9 @@ pub enum ListTokenTransactionsError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -79,6 +83,7 @@ impl WalletClient {
                 ListTokenTransactionsError::InvalidInput("service rejected the request")
             }
             HttpError::Unavailable => ListTokenTransactionsError::ServiceUnavailable,
+            HttpError::Refused(reason) => ListTokenTransactionsError::Refused(reason),
             HttpError::NotFound
             | HttpError::AlreadyExists
             | HttpError::FailedPrecondition

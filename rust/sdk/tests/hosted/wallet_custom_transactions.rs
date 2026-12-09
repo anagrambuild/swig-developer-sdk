@@ -50,6 +50,7 @@ fn custom() -> PrepareTransactionArgs {
             data: vec![1, 2, 3],
         }],
         address_lookup_table_accounts: vec![key(7)],
+        oracle_quote: OracleQuoteMode::Auto,
     }
 }
 
@@ -411,7 +412,8 @@ async fn custom_transactions_reject_extra_signers_and_duplicate_lookups(
                 fee_payer: key(1),
                 requester_authority: authority(),
                 instructions: vec![instruction.clone()],
-                address_lookup_table_accounts: vec![]
+                address_lookup_table_accounts: vec![],
+                oracle_quote: OracleQuoteMode::Auto,
             })
             .await,
         Err(PrepareTransactionError::InvalidInput(
@@ -425,7 +427,8 @@ async fn custom_transactions_reject_extra_signers_and_duplicate_lookups(
                 fee_payer: key(1),
                 requester_authority: authority(),
                 instructions: vec![instruction],
-                address_lookup_table_accounts: vec![key(5), key(5)]
+                address_lookup_table_accounts: vec![key(5), key(5)],
+                oracle_quote: OracleQuoteMode::Auto,
             })
             .await,
         Err(PrepareTransactionError::InvalidInput(
@@ -457,6 +460,7 @@ async fn build_transaction_returns_native_preparation() -> Result<(), Box<dyn Er
                 data: vec![1, 2, 3],
             }],
             address_lookup_table_accounts: vec![],
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     let transport = client.http.test.lock().map_err(|_| "test transport lock")?;

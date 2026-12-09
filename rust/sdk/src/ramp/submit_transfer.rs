@@ -2,7 +2,7 @@ use crate::{
     api::{self, types::ramp_submit_transfer::SubmitTransferRequest},
     http::HttpError,
     types::transaction::encode_transaction,
-    RampClient, RampTransfer,
+    BackendRefusal, RampClient, RampTransfer,
 };
 use solana_transaction::versioned::VersionedTransaction;
 use thiserror::Error;
@@ -40,6 +40,9 @@ pub enum SubmitRampTransferError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -82,6 +85,7 @@ impl RampClient {
                 }
                 HttpError::FailedPrecondition => SubmitRampTransferError::PreconditionFailed,
                 HttpError::Unavailable => SubmitRampTransferError::ServiceUnavailable,
+                HttpError::Refused(reason) => SubmitRampTransferError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::Aborted

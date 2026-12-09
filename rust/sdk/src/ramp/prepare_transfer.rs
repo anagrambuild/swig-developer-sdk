@@ -8,8 +8,8 @@ use crate::{
         },
     },
     http::HttpError,
-    Network, PreparedTransaction, RampClient, RampDeposit, RampTransfer, RampTransferState,
-    WalletAuthority,
+    BackendRefusal, Network, PreparedTransaction, RampClient, RampDeposit, RampTransfer,
+    RampTransferState, WalletAuthority,
 };
 use solana_pubkey::Pubkey;
 use solana_transaction::versioned::TransactionVersion;
@@ -59,6 +59,9 @@ pub enum PrepareRampTransferError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -104,6 +107,7 @@ impl RampClient {
                 }
                 HttpError::FailedPrecondition => PrepareRampTransferError::PreconditionFailed,
                 HttpError::Unavailable => PrepareRampTransferError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareRampTransferError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::Aborted

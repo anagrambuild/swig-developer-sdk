@@ -1,8 +1,8 @@
 use solana_pubkey::Pubkey;
 use std::error::Error;
 use swig_developer_sdk::{
-    ClientConfig, Network, PrepareOperation, PrepareTransfersArgs, PrepareTransfersError,
-    PreparedTransaction, WalletAuthority, WalletClient,
+    ClientConfig, Network, OracleQuoteMode, PrepareOperation, PrepareTransfersArgs,
+    PrepareTransfersError, PreparedTransaction, WalletAuthority, WalletClient,
 };
 
 #[tokio::test]
@@ -21,6 +21,7 @@ async fn documented_batch_preparation_call_is_public() -> Result<(), Box<dyn Err
                 destination: Pubkey::new_from_array([2; 32]),
                 amount: 0,
             }],
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await;
     assert!(matches!(

@@ -11,7 +11,7 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    Network, PreparedTransaction, WalletAuthority, WalletClient,
+    BackendRefusal, Network, PreparedTransaction, WalletAuthority, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -65,6 +65,9 @@ pub enum PrepareCreateParticipantSetError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -134,6 +137,7 @@ impl WalletClient {
                     PrepareCreateParticipantSetError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => PrepareCreateParticipantSetError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareCreateParticipantSetError::Refused(reason),
                 HttpError::InvalidResponse(message) => {
                     PrepareCreateParticipantSetError::InvalidResponse(message)
                 }

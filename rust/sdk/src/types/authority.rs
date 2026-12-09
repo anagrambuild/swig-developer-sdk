@@ -8,7 +8,7 @@ use crate::api::{
 ///
 /// Secp256 keys contain compressed SEC1 bytes. API conversion validates that
 /// each key is a point on its declared curve before encoding or accepting it.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WalletAuthority {
     Ed25519 {
         public_key: Pubkey,
