@@ -8,6 +8,7 @@ import { DexClient } from '../../dex/index.js';
 import { IdpClient } from '../../idp/client.js';
 import { ParticipantSetsClient } from '../../participant-sets/index.js';
 import { PaymasterClient } from '../../paymaster/index.js';
+import { PaymentSchedulesClient } from '../../payment-schedules/index.js';
 import { RoleTemplatesClient } from '../../policy-templates/roles.js';
 import { WalletTemplatesClient } from '../../policy-templates/wallets.js';
 import { RampClient } from '../../ramp/index.js';
@@ -27,6 +28,7 @@ export class SwigClient {
   readonly dex: DexClient;
   readonly idp: IdpClient;
   readonly paymaster: PaymasterClient;
+  readonly paymentSchedules: PaymentSchedulesClient;
   readonly participantSets: ParticipantSetsClient;
   readonly ramp: RampClient;
   readonly transactions: TransactionsClient;
@@ -47,6 +49,10 @@ export class SwigClient {
     this.idp = new IdpClient(this.#http);
     this.dex = new DexClient(this.#http, this.defaultNetwork);
     this.paymaster = new PaymasterClient(this.#http, this.defaultNetwork);
+    this.paymentSchedules = new PaymentSchedulesClient(
+      this.#http,
+      this.defaultNetwork,
+    );
     this.participantSets = new ParticipantSetsClient(
       this.#http,
       this.defaultNetwork,
