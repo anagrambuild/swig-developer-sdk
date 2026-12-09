@@ -22,8 +22,6 @@ export type PaymentTiming =
   | { cadence: 'daily' | 'weekly' | 'monthly'; spendingWindowSlots: bigint };
 export type PaymentScheduleTerms = PaymentTiming & {
   network: Network;
-  /** Stable, opaque customer identity within the developer organization. */
-  customerReference: string;
   swigConfigAddress: string;
   asset: ScheduledPaymentAsset;
   recipientOwner: string;
@@ -91,41 +89,30 @@ export interface CancelPaymentScheduleResult {
   /** Cancellation stops new submissions; this payment still needs reconciliation. */
   inFlightPaymentId?: string;
 }
-export type PaymentScheduleFilter =
-  | { customerReference: string; status?: never }
-  | { status: PaymentScheduleStatus; customerReference?: never };
+export interface PaymentScheduleFilter {
+  status: PaymentScheduleStatus;
+}
 export type ScheduledPaymentFilter =
-  | { scheduleId: string; customerReference?: never; status?: never }
-  | { customerReference: string; scheduleId?: never; status?: never }
-  | {
-      status: ScheduledPaymentStatus;
-      scheduleId?: never;
-      customerReference?: never;
-    };
+  | { scheduleId: string; status?: never }
+  | { status: ScheduledPaymentStatus; scheduleId?: never };
 export interface ListPaymentSchedulesArgs {
   network?: Network;
   filters?: PaymentScheduleFilter[];
-  pageSize?: number;
-  pageToken?: string;
+  limit?: number;
 }
 export interface ListScheduledPaymentsArgs {
   network?: Network;
   filters?: ScheduledPaymentFilter[];
-  pageSize?: number;
-  pageToken?: string;
+  limit?: number;
 }
-export interface PaymentSchedulePage {
+export interface ListPaymentSchedulesResult {
   schedules: PaymentSchedule[];
-  nextPageToken?: string;
 }
-export interface ScheduledPaymentPage {
+export interface ListScheduledPaymentsResult {
   payments: ScheduledPayment[];
-  nextPageToken?: string;
 }
 export interface PaymentScheduleSummary {
   activeSchedules: bigint;
-  peopleWithActiveSchedules: bigint;
-  peopleWhoCanceled: bigint;
   pendingDuePayments: bigint;
   paidPayments: bigint;
   failedPayments: bigint;

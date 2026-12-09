@@ -8,13 +8,13 @@ import type {
   CreatePaymentScheduleResult,
   GetPaymentScheduleResult,
   ListPaymentSchedulesArgs,
+  ListPaymentSchedulesResult,
   ListScheduledPaymentsArgs,
+  ListScheduledPaymentsResult,
   PaymentSchedule,
   PaymentScheduleFilter,
-  PaymentSchedulePage,
   PaymentScheduleSummary,
   ScheduledPaymentFilter,
-  ScheduledPaymentPage,
 } from './types.js';
 
 const path = '/transaction/api/payment-schedules';
@@ -29,7 +29,7 @@ export class PaymentSchedulesClient {
   create = async (
     args: CreatePaymentScheduleArgs,
   ): Promise<CreatePaymentScheduleResult> => {
-    const network = codec.network(args.network ?? this.defaultNetwork);
+    const network = codec.validateNetwork(args.network ?? this.defaultNetwork);
     const cadence = codec.wireCadence(args.cadence);
     if (args.cadence === 'oneTime' && args.spendingWindowSlots !== undefined)
       throw new Error('One-time payments do not have a spending window');
@@ -37,9 +37,11 @@ export class PaymentSchedulesClient {
       args.cadence === 'oneTime'
         ? undefined
         : codec.amount(args.spendingWindowSlots);
-    const firstDueAt = codec.timestamp(args.firstDueAt);
+    const firstDueAt = codec.validateTimestamp(args.firstDueAt);
     const endAt =
-      args.endAt === undefined ? undefined : codec.timestamp(args.endAt);
+      args.endAt === undefined
+        ? undefined
+        : codec.validateTimestamp(args.endAt);
     if (endAt && Date.parse(endAt) <= Date.parse(firstDueAt))
       throw new Error('endAt must follow firstDueAt');
     let asset: { nativeSol: object } | { token: { mint: string } };
@@ -48,26 +50,25 @@ export class PaymentSchedulesClient {
         asset = { nativeSol: {} };
         break;
       case 'token':
-        asset = { token: { mint: codec.address(args.asset.mint) } };
+        asset = { token: { mint: codec.validateAddress(args.asset.mint) } };
         break;
       default:
         throw new Error('Unsupported schedule asset');
     }
     const terms = {
       network: codec.wireNetwork(network),
-      customerReference: codec.customer(args.customerReference),
-      swigConfigAddress: codec.address(args.swigConfigAddress),
+      swigConfigAddress: codec.validateAddress(args.swigConfigAddress),
       ...asset,
-      recipientOwner: codec.address(args.recipientOwner),
+      recipientOwner: codec.validateAddress(args.recipientOwner),
       amountBaseUnits: codec.amount(args.amountBaseUnits),
       cadence,
       firstDueAt,
       endAt,
       spendingWindowSlots,
     };
-    const result = codec.object(
+    const result = codec.validateObject(
       await this.http.post<unknown>(path, {
-        idempotencyKey: codec.text(args.idempotencyKey),
+        idempotencyKey: codec.validateText(args.idempotencyKey),
         terms,
       }),
     );
@@ -75,7 +76,6 @@ export class PaymentSchedulesClient {
     const returned = schedule.terms;
     if (
       returned.network !== network ||
-      returned.customerReference !== args.customerReference ||
       returned.swigConfigAddress !== args.swigConfigAddress ||
       returned.recipientOwner !== args.recipientOwner ||
       returned.amountBaseUnits !== args.amountBaseUnits ||
@@ -95,7 +95,7 @@ export class PaymentSchedulesClient {
     }
     return {
       schedule,
-      requiredRoleActions: codec.requiredActions(
+      requiredRoleActions: codec.validateRequiredActions(
         result.requiredRoleActions,
         schedule,
       ),
@@ -105,13 +105,13 @@ export class PaymentSchedulesClient {
   activate = async (
     args: ActivatePaymentScheduleArgs,
   ): Promise<PaymentSchedule> => {
-    const scheduleId = codec.uuid(args.scheduleId);
-    const roleId = codec.integer(args.roleId, 4294967295);
-    const result = codec.object(
+    const scheduleId = codec.validateUuid(args.scheduleId);
+    const roleId = codec.validateInteger(args.roleId, 4294967295);
+    const result = codec.validateObject(
       await this.http.post<unknown>(`${path}/${scheduleId}/activate`, {
         scheduleId,
         roleId,
-        grantTransactionSignature: codec.signature(
+        grantTransactionSignature: codec.validateSignature(
           args.grantTransactionSignature,
         ),
       }),
@@ -126,22 +126,22 @@ export class PaymentSchedulesClient {
     scheduleId: string;
     upcomingLimit?: number;
   }): Promise<GetPaymentScheduleResult> => {
-    const scheduleId = codec.uuid(args.scheduleId);
+    const scheduleId = codec.validateUuid(args.scheduleId);
     const query = new URLSearchParams();
     if (args.upcomingLimit !== undefined)
       query.set(
         'upcomingLimit',
-        codec.integer(args.upcomingLimit, 100).toString(),
+        codec.validateInteger(args.upcomingLimit, 100).toString(),
       );
-    const result = codec.object(
+    const result = codec.validateObject(
       await this.http.get<unknown>(
         `${path}/${scheduleId}${query.size ? `?${query}` : ''}`,
       ),
     );
     const schedule = codec.schedule(result.schedule, scheduleId);
     const upcomingDueDates = codec
-      .array(result.upcomingDueDates)
-      .map(codec.timestamp);
+      .validateArray(result.upcomingDueDates)
+      .map(codec.validateTimestamp);
     if (upcomingDueDates.length > (args.upcomingLimit || 10))
       throw new Error('Too many upcoming dates');
     return { schedule, upcomingDueDates };
@@ -150,8 +150,8 @@ export class PaymentSchedulesClient {
   cancel = async (args: {
     scheduleId: string;
   }): Promise<CancelPaymentScheduleResult> => {
-    const scheduleId = codec.uuid(args.scheduleId);
-    const result = codec.object(
+    const scheduleId = codec.validateUuid(args.scheduleId);
+    const result = codec.validateObject(
       await this.http.post<unknown>(`${path}/${scheduleId}/cancel`, {
         scheduleId,
       }),
@@ -161,14 +161,14 @@ export class PaymentSchedulesClient {
       inFlightPaymentId:
         result.inFlightPaymentId == null
           ? undefined
-          : codec.uuid(result.inFlightPaymentId),
+          : codec.validateUuid(result.inFlightPaymentId),
     };
   };
 
   /** Explicitly resumes a paused recurring schedule at its next future date. */
   resume = async (args: { scheduleId: string }): Promise<PaymentSchedule> => {
-    const scheduleId = codec.uuid(args.scheduleId);
-    const result = codec.object(
+    const scheduleId = codec.validateUuid(args.scheduleId);
+    const result = codec.validateObject(
       await this.http.post<unknown>(`${path}/${scheduleId}/resume`, {
         scheduleId,
       }),
@@ -178,60 +178,62 @@ export class PaymentSchedulesClient {
 
   list = async (
     args: ListPaymentSchedulesArgs = {},
-  ): Promise<PaymentSchedulePage> => {
-    const network = codec.network(args.network ?? this.defaultNetwork);
-    const filters = scheduleFilters(args.filters ?? []);
-    const result = codec.object(
+  ): Promise<ListPaymentSchedulesResult> => {
+    const network = codec.validateNetwork(args.network ?? this.defaultNetwork);
+    const filters = parseScheduleFilters(args.filters ?? []);
+    const result = codec.validateObject(
       await this.http.post<unknown>(
         `${path}/list`,
         {
           network: codec.wireNetwork(network),
           filters,
-          ...page(args),
+          limit:
+            args.limit === undefined
+              ? undefined
+              : codec.validateInteger(args.limit, 100),
         },
         { retry: true },
       ),
     );
     const schedules = codec
-      .array(result.schedules)
+      .validateArray(result.schedules)
       .map((value) => codec.schedule(value));
     if (
-      schedules.length > (args.pageSize || 25) ||
+      schedules.length > (args.limit || 25) ||
       schedules.some(
         (item) =>
           item.terms.network !== network ||
-          (args.filters ?? []).some((filter) =>
-            filter.status !== undefined
-              ? item.status !== filter.status
-              : item.terms.customerReference !== filter.customerReference,
-          ),
+          (args.filters ?? []).some((filter) => item.status !== filter.status),
       )
     ) {
-      throw new Error('Schedule page does not match requested filters');
+      throw new Error('Schedule list does not match requested filters');
     }
-    return { schedules, nextPageToken: codec.pageToken(result.nextPageToken) };
+    return { schedules };
   };
 
   payments = async (
     args: ListScheduledPaymentsArgs = {},
-  ): Promise<ScheduledPaymentPage> => {
-    const filters = paymentFilters(args.filters ?? []);
-    const result = codec.object(
+  ): Promise<ListScheduledPaymentsResult> => {
+    const filters = parsePaymentFilters(args.filters ?? []);
+    const result = codec.validateObject(
       await this.http.post<unknown>(
         '/transaction/api/scheduled-payments/list',
         {
           network: codec.wireNetwork(
-            codec.network(args.network ?? this.defaultNetwork),
+            codec.validateNetwork(args.network ?? this.defaultNetwork),
           ),
           filters,
-          ...page(args),
+          limit:
+            args.limit === undefined
+              ? undefined
+              : codec.validateInteger(args.limit, 100),
         },
         { retry: true },
       ),
     );
-    const payments = codec.array(result.payments).map(codec.payment);
+    const payments = codec.validateArray(result.payments).map(codec.payment);
     if (
-      payments.length > (args.pageSize || 25) ||
+      payments.length > (args.limit || 25) ||
       payments.some((item) =>
         (args.filters ?? []).some((filter) =>
           filter.status !== undefined
@@ -241,44 +243,31 @@ export class PaymentSchedulesClient {
         ),
       )
     ) {
-      throw new Error('Payment page does not match requested filters');
+      throw new Error('Payment list does not match requested filters');
     }
-    return { payments, nextPageToken: codec.pageToken(result.nextPageToken) };
+    return { payments };
   };
 
   summary = async (
     args: { network?: Network } = {},
   ): Promise<PaymentScheduleSummary> => {
     const network = codec.wireNetwork(
-      codec.network(args.network ?? this.defaultNetwork),
+      codec.validateNetwork(args.network ?? this.defaultNetwork),
     );
-    const result = codec.object(
+    const result = codec.validateObject(
       await this.http.get<unknown>(`${path}/summary?network=${network}`),
     );
     return {
-      activeSchedules: codec.u64(result.activeSchedules ?? '0'),
-      peopleWithActiveSchedules: codec.u64(
-        result.peopleWithActiveSchedules ?? '0',
-      ),
-      peopleWhoCanceled: codec.u64(result.peopleWhoCanceled ?? '0'),
-      pendingDuePayments: codec.u64(result.pendingDuePayments ?? '0'),
-      paidPayments: codec.u64(result.paidPayments ?? '0'),
-      failedPayments: codec.u64(result.failedPayments ?? '0'),
-      asOf: codec.timestamp(result.asOf),
+      activeSchedules: codec.parseU64(result.activeSchedules ?? '0'),
+      pendingDuePayments: codec.parseU64(result.pendingDuePayments ?? '0'),
+      paidPayments: codec.parseU64(result.paidPayments ?? '0'),
+      failedPayments: codec.parseU64(result.failedPayments ?? '0'),
+      asOf: codec.validateTimestamp(result.asOf),
     };
   };
 }
 
-function page(args: { pageSize?: number; pageToken?: string }) {
-  return {
-    pageSize:
-      args.pageSize === undefined
-        ? undefined
-        : codec.integer(args.pageSize, 100),
-    pageToken: codec.pageToken(args.pageToken),
-  };
-}
-function scheduleFilters(filters: PaymentScheduleFilter[]) {
+function parseScheduleFilters(filters: PaymentScheduleFilter[]) {
   const seen = new Set<string>();
   return filters.map((filter) => {
     const keys = Object.keys(filter);
@@ -288,12 +277,10 @@ function scheduleFilters(filters: PaymentScheduleFilter[]) {
     seen.add(key);
     if (key === 'status' && filter.status !== undefined)
       return { status: codec.wireScheduleStatus(filter.status) };
-    if (key === 'customerReference')
-      return { customerReference: codec.customer(filter.customerReference) };
     throw new Error('Invalid schedule filter');
   });
 }
-function paymentFilters(filters: ScheduledPaymentFilter[]) {
+function parsePaymentFilters(filters: ScheduledPaymentFilter[]) {
   const seen = new Set<string>();
   return filters.map((filter) => {
     const keys = Object.keys(filter);
@@ -304,9 +291,7 @@ function paymentFilters(filters: ScheduledPaymentFilter[]) {
     if (key === 'status' && filter.status !== undefined)
       return { status: codec.wirePaymentStatus(filter.status) };
     if (key === 'scheduleId')
-      return { scheduleId: codec.uuid(filter.scheduleId) };
-    if (key === 'customerReference')
-      return { customerReference: codec.customer(filter.customerReference) };
+      return { scheduleId: codec.validateUuid(filter.scheduleId) };
     throw new Error('Invalid payment filter');
   });
 }

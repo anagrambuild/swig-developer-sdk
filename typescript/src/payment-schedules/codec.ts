@@ -14,20 +14,20 @@ import type {
   ScheduledPaymentStatus,
 } from './types.js';
 
-export function object(value: unknown): Record<string, unknown> {
+export function validateObject(value: unknown): Record<string, unknown> {
   if (!isObject(value)) throw new Error('Invalid payment schedule object');
   return value;
 }
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-export function text(value: unknown): string {
+export function validateText(value: unknown): string {
   if (typeof value !== 'string' || !value)
     throw new Error('Expected a nonempty string');
   return value;
 }
-export function uuid(value: unknown): string {
-  const result = text(value);
+export function validateUuid(value: unknown): string {
+  const result = validateText(value);
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       result,
@@ -37,20 +37,20 @@ export function uuid(value: unknown): string {
   }
   return result;
 }
-export function address(value: unknown): string {
-  const result = text(value);
+export function validateAddress(value: unknown): string {
+  const result = validateText(value);
   if (new PublicKey(result).toBase58() !== result)
     throw new Error('Invalid address');
   return result;
 }
-export function signature(value: unknown): string {
-  const result = text(value);
+export function validateSignature(value: unknown): string {
+  const result = validateText(value);
   if (bs58.decode(result).length !== 64)
     throw new Error('Invalid transaction signature');
   return result;
 }
-export function timestamp(value: unknown): string {
-  const result = text(value);
+export function validateTimestamp(value: unknown): string {
+  const result = validateText(value);
   if (
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(
       result,
@@ -62,9 +62,9 @@ export function timestamp(value: unknown): string {
   return result;
 }
 function optionalTime(value: unknown): string | undefined {
-  return value == null ? undefined : timestamp(value);
+  return value == null ? undefined : validateTimestamp(value);
 }
-export function integer(value: unknown, max: number): number {
+export function validateInteger(value: unknown, max: number): number {
   if (
     typeof value !== 'number' ||
     !Number.isSafeInteger(value) ||
@@ -75,7 +75,7 @@ export function integer(value: unknown, max: number): number {
   }
   return value;
 }
-export function u64(value: unknown): bigint {
+export function parseU64(value: unknown): bigint {
   if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value))
     throw new Error('Expected a decimal uint64 string');
   const result = BigInt(value);
@@ -85,15 +85,17 @@ export function u64(value: unknown): bigint {
 export function amount(value: bigint): string {
   if (typeof value !== 'bigint' || value <= 0n)
     throw new Error('Expected a positive bigint amount');
-  return u64(value.toString()).toString();
+  return parseU64(value.toString()).toString();
 }
-export function network(value: Network | undefined): Network {
+export function validateNetwork(value: Network | undefined): Network {
   if (value !== 'mainnet' && value !== 'devnet')
     throw new Error('network must be mainnet or devnet');
   return value;
 }
 export function wireNetwork(value: Network): string {
-  return network(value) === 'mainnet' ? 'NETWORK_MAINNET' : 'NETWORK_DEVNET';
+  return validateNetwork(value) === 'mainnet'
+    ? 'NETWORK_MAINNET'
+    : 'NETWORK_DEVNET';
 }
 export function wireCadence(value: PaymentCadence): string {
   switch (value) {
@@ -213,14 +215,8 @@ function cancellation(value: unknown): PaymentCancellationReason | undefined {
       throw new Error('Invalid cancellation reason');
   }
 }
-export function customer(value: unknown): string {
-  const result = text(value);
-  if (new TextEncoder().encode(result).length > 128)
-    throw new Error('Customer reference exceeds 128 bytes');
-  return result;
-}
 function terms(value: unknown): PaymentScheduleTerms {
-  const item = object(value);
+  const item = validateObject(value);
   const net =
     item.network === 'NETWORK_MAINNET'
       ? 'mainnet'
@@ -242,25 +238,27 @@ function terms(value: unknown): PaymentScheduleTerms {
             ? 'monthly'
             : undefined;
     if (!cadence) throw new Error('Invalid cadence');
-    const window = u64(item.spendingWindowSlots);
+    const window = parseU64(item.spendingWindowSlots);
     if (window === 0n) throw new Error('Spending window must be positive');
     timing = { cadence, spendingWindowSlots: window };
   }
   if ((item.nativeSol != null) === (item.token != null))
     throw new Error('Expected one asset');
-  if (item.nativeSol != null) object(item.nativeSol);
+  if (item.nativeSol != null) validateObject(item.nativeSol);
   const result: PaymentScheduleTerms = {
     ...timing,
-    network: network(net),
-    customerReference: customer(item.customerReference),
-    swigConfigAddress: address(item.swigConfigAddress),
+    network: validateNetwork(net),
+    swigConfigAddress: validateAddress(item.swigConfigAddress),
     asset:
       item.token != null
-        ? { kind: 'token', mint: address(object(item.token).mint) }
+        ? {
+            kind: 'token',
+            mint: validateAddress(validateObject(item.token).mint),
+          }
         : { kind: 'nativeSol' },
-    recipientOwner: address(item.recipientOwner),
-    amountBaseUnits: u64(item.amountBaseUnits),
-    firstDueAt: timestamp(item.firstDueAt),
+    recipientOwner: validateAddress(item.recipientOwner),
+    amountBaseUnits: parseU64(item.amountBaseUnits),
+    firstDueAt: validateTimestamp(item.firstDueAt),
     endAt: optionalTime(item.endAt),
   };
   if (
@@ -271,66 +269,67 @@ function terms(value: unknown): PaymentScheduleTerms {
   return result;
 }
 export function schedule(value: unknown, expectedId?: string): PaymentSchedule {
-  const item = object(value);
-  const id = uuid(item.id);
+  const item = validateObject(value);
+  const id = validateUuid(item.id);
   if (expectedId && id !== expectedId)
     throw new Error('Schedule response ID mismatch');
   return {
     id,
     terms: terms(item.terms),
-    walletAddress: address(item.walletAddress),
-    destinationAddress: address(item.destinationAddress),
-    executorPublicKey: address(item.executorPublicKey),
-    roleId: item.roleId == null ? undefined : integer(item.roleId, 4294967295),
+    walletAddress: validateAddress(item.walletAddress),
+    destinationAddress: validateAddress(item.destinationAddress),
+    executorPublicKey: validateAddress(item.executorPublicKey),
+    roleId:
+      item.roleId == null
+        ? undefined
+        : validateInteger(item.roleId, 4294967295),
     status: scheduleStatus(item.status),
     nextDueAt: optionalTime(item.nextDueAt),
     activatedAt: optionalTime(item.activatedAt),
     canceledAt: optionalTime(item.canceledAt),
     cancellationReason: cancellation(item.cancellationReason),
     completedAt: optionalTime(item.completedAt),
-    createdAt: timestamp(item.createdAt),
+    createdAt: validateTimestamp(item.createdAt),
     pauseReason: failure(item.pauseReason),
     pausedAt: optionalTime(item.pausedAt),
   };
 }
 export function payment(value: unknown): ScheduledPayment {
-  const item = object(value);
+  const item = validateObject(value);
   return {
-    id: uuid(item.id),
-    scheduleId: uuid(item.scheduleId),
-    dueAt: timestamp(item.dueAt),
+    id: validateUuid(item.id),
+    scheduleId: validateUuid(item.scheduleId),
+    dueAt: validateTimestamp(item.dueAt),
     status: paymentStatus(item.status),
     failureReason: failure(item.failureReason),
     transactionSignature:
       item.transactionSignature == null
         ? undefined
-        : signature(item.transactionSignature),
+        : validateSignature(item.transactionSignature),
     lastCheckedAt: optionalTime(item.lastCheckedAt),
     resolvedAt: optionalTime(item.resolvedAt),
     finalizedSlot:
-      item.finalizedSlot == null ? undefined : u64(item.finalizedSlot),
+      item.finalizedSlot == null ? undefined : parseU64(item.finalizedSlot),
     submissionAuthorizedAt: optionalTime(item.submissionAuthorizedAt),
     feePayerAddress:
-      item.feePayerAddress == null ? undefined : address(item.feePayerAddress),
+      item.feePayerAddress == null
+        ? undefined
+        : validateAddress(item.feePayerAddress),
   };
 }
-export function array(value: unknown): unknown[] {
+export function validateArray(value: unknown): unknown[] {
   if (value == null) return [];
   if (!Array.isArray(value)) throw new Error('Expected an array');
   return value;
 }
-export function pageToken(value: unknown): string | undefined {
-  if (value == null || value === '') return undefined;
-  return text(value);
-}
-export function requiredActions(
+export function validateRequiredActions(
   value: unknown,
   result: PaymentSchedule,
 ): AddRoleAction[] {
-  const actions = array(value);
+  const actions = validateArray(value);
   if (actions.length !== 1)
     throw new Error('Expected exactly one destination permission');
-  const action = object(actions[0]);
+  const action = validateObject(actions[0]);
   const { asset, amountBaseUnits, spendingWindowSlots } = result.terms;
   const name =
     asset.kind === 'token'
@@ -342,17 +341,17 @@ export function requiredActions(
         : 'solRecurringDestinationLimit';
   if (Object.keys(action).length !== 1)
     throw new Error('Unexpected role permissions');
-  const permission = object(action[name]);
+  const permission = validateObject(action[name]);
   if (
-    address(permission.destination) !== result.destinationAddress ||
-    u64(
+    validateAddress(permission.destination) !== result.destinationAddress ||
+    parseU64(
       permission[
         spendingWindowSlots === undefined ? 'amount' : 'recurringAmount'
       ],
     ) !== amountBaseUnits ||
     (spendingWindowSlots !== undefined &&
-      u64(permission.window) !== spendingWindowSlots) ||
-    (asset.kind === 'token' && address(permission.mint) !== asset.mint)
+      parseU64(permission.window) !== spendingWindowSlots) ||
+    (asset.kind === 'token' && validateAddress(permission.mint) !== asset.mint)
   ) {
     throw new Error('Role permission does not match the schedule');
   }

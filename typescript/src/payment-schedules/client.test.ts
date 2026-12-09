@@ -15,7 +15,6 @@ const firstDueAt = '2027-01-31T12:00:00Z';
 const huge = 18446744073709551615n;
 const args: CreatePaymentScheduleArgs = {
   idempotencyKey: 'invoice-1',
-  customerReference: 'customer-1',
   swigConfigAddress: address,
   asset: { kind: 'nativeSol' },
   recipientOwner: address,
@@ -29,7 +28,6 @@ function schedule() {
     id,
     terms: {
       network: 'NETWORK_DEVNET',
-      customerReference: 'customer-1',
       swigConfigAddress: address,
       nativeSol: {},
       recipientOwner: address,
@@ -204,10 +202,7 @@ test('rejects invalid JavaScript inputs before making requests', async () => {
     client.paymentSchedules.create({ ...args, endAt: firstDueAt }),
   ).rejects.toThrow();
   await expect(
-    client.paymentSchedules.create({
-      ...args,
-      customerReference: 'é'.repeat(65),
-    }),
+    client.paymentSchedules.create({ ...args, idempotencyKey: '' }),
   ).rejects.toThrow();
   await expect(
     client.paymentSchedules.get({ scheduleId: '../../summary' }),
@@ -217,9 +212,7 @@ test('rejects invalid JavaScript inputs before making requests', async () => {
       filters: [{ status: 'active' }, { status: 'paused' }],
     }),
   ).rejects.toThrow();
-  await expect(
-    client.paymentSchedules.list({ pageSize: 101 }),
-  ).rejects.toThrow();
+  await expect(client.paymentSchedules.list({ limit: 101 })).rejects.toThrow();
   expect(requests).toHaveLength(0);
 });
 
@@ -296,22 +289,19 @@ test('rejects a response belonging to a different schedule', async () => {
   ).rejects.toThrow('ID mismatch');
 });
 
-test('lists schedules with network, filters, and opaque pagination', async () => {
+test('lists schedules with network, status, and a limit', async () => {
   const { client, requests } = fixture({
     schedules: [schedule()],
-    nextPageToken: 'next',
   });
   const result = await client.paymentSchedules.list({
-    filters: [{ customerReference: 'customer-1' }],
-    pageSize: 1,
-    pageToken: 'previous',
+    filters: [{ status: 'pendingAuthorization' }],
+    limit: 1,
   });
-  expect(result.nextPageToken).toBe('next');
+  expect(result.schedules).toHaveLength(1);
   expect(await requests[0]?.json()).toEqual({
     network: 'NETWORK_DEVNET',
-    filters: [{ customerReference: 'customer-1' }],
-    pageSize: 1,
-    pageToken: 'previous',
+    filters: [{ status: 'SCHEDULE_STATUS_PENDING_AUTHORIZATION' }],
+    limit: 1,
   });
   await expect(
     client.paymentSchedules.list({ network: 'mainnet' }),
@@ -356,8 +346,6 @@ test('summary preserves large counts and protobuf omitted zeros', async () => {
   });
   expect(await client.paymentSchedules.summary()).toEqual({
     activeSchedules: huge,
-    peopleWithActiveSchedules: 0n,
-    peopleWhoCanceled: 0n,
     pendingDuePayments: 0n,
     paidPayments: 0n,
     failedPayments: 0n,
