@@ -1,17 +1,41 @@
 import { Keypair } from '@solana/web3.js';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, open } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
 import { agents } from '../src/assets';
 import { SwigClient } from '@swig-wallet/developer-sdk';
-import { z } from 'zod';
 import {
   marketAddresses,
   DEVNET_GENESIS,
   decodeMarket,
 } from '../server/market';
-import { validateWalletPolicy } from '../server/policy';
+import { loadWalletPolicy } from '../server/policy';
+import {
+  appOriginSchema,
+  defaultAppOrigin,
+  readProjectSettings,
+} from '../server/project';
 import { connectDevnet } from '../server/devnet';
 import { PublicKey } from '@solana/web3.js';
 import deployment from '../deployment.json';
+
+const { values } = parseArgs({
+  options: {
+    'wallet-template-id': { type: 'string' },
+    'app-origin': { type: 'string' },
+  },
+});
+const saved = await readProjectSettings('.local');
+const selectedId =
+  values['wallet-template-id'] ??
+  process.env.SWIG_WALLET_TEMPLATE_ID ??
+  saved?.walletTemplateId;
+if (!selectedId?.trim())
+  throw new Error(
+    'Pass your saved wallet policy: npm run setup -- --wallet-template-id <id> --app-origin http://127.0.0.1:4175',
+  );
+const appOrigin = appOriginSchema.parse(
+  values['app-origin'] ?? saved?.appOrigin ?? defaultAppOrigin,
+);
 
 process.umask(0o077);
 await mkdir('.local', { recursive: true, mode: 0o700 });
@@ -39,23 +63,10 @@ if (process.env.SWIG_API_KEY) {
     network: 'devnet',
   });
   const project = await client.getProjectSummary({ network: 'devnet' });
-  let savedPolicyId: string | undefined;
-  try {
-    const saved = z
-      .object({
-        projectId: z.string(),
-        walletTemplateId: z.string().optional(),
-      })
-      .parse(JSON.parse(await readFile('.local/project.json', 'utf8')));
-    if (saved.projectId !== project.organizationId)
-      throw new Error(
-        'This directory belongs to a different project. Use a separate app directory for the connected project.',
-      );
-    savedPolicyId = saved.walletTemplateId;
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-      throw error;
-  }
+  if (saved && saved.projectId !== project.organizationId)
+    throw new Error(
+      'This directory belongs to a different project. Use a separate app directory for the connected project.',
+    );
   const programId = process.env.MARKET_PROGRAM_ID || deployment.programId;
   const program = new PublicKey(programId);
   const rpc = connectDevnet();
@@ -78,41 +89,41 @@ if (process.env.SWIG_API_KEY) {
     );
   decodeMarket(board.data);
   const mint = location.mint.toBase58();
-  const selectedId = process.env.SWIG_WALLET_TEMPLATE_ID || savedPolicyId;
-  const selected = selectedId
-    ? await client.walletTemplates.get(selectedId)
-    : null;
-  if (selected) validateWalletPolicy(selected, mint);
-  const templates = selected ? [selected] : await client.walletTemplates.list();
-  const existing = templates.find((template) => {
-    try {
-      validateWalletPolicy(template, mint);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (!existing)
-    throw new Error(
-      'Create the workshop wallet policy together through Swig MCP: full-control Owner, then Scout, Sage and Spark with 250 PLAY per 216000 slots. Set SWIG_WALLET_TEMPLATE_ID to that saved wallet policy ID.',
-    );
+  const existing = await loadWalletPolicy(
+    client,
+    selectedId,
+    mint,
+    saved?.walletTemplateId === selectedId ? saved.roleTemplateIds : undefined,
+  );
   const policyId = existing.additionalRoles[0]?.id;
   if (!policyId) throw new Error('Missing Scout role template.');
-  await writeFile(
-    '.local/project.json',
-    JSON.stringify({
-      projectId: project.organizationId,
-      policyId,
-      walletTemplateId: existing.id,
-      programId,
-    }),
-    { mode: 0o600 },
-  );
+  const settingsFile = await open('.local/project.json', 'a+', 0o600);
+  try {
+    await settingsFile.chmod(0o600);
+    await settingsFile.truncate(0);
+    await settingsFile.writeFile(
+      JSON.stringify({
+        projectId: project.organizationId,
+        policyId,
+        walletTemplateId: existing.id,
+        roleTemplateIds: [
+          existing.initialRole.id,
+          ...existing.additionalRoles.map((role) => role.id),
+        ],
+        programId,
+        appOrigin,
+      }),
+    );
+  } finally {
+    await settingsFile.close();
+  }
   console.log(
     `Project ${project.organizationId}. Wallet policy ${existing.id}. Agent roles ${existing.additionalRoles.map((role) => role.id).join(', ')}.`,
   );
 } else
-  console.log(
-    'Agent keys are ready. Connect this directory with Swig MCP app-env, then run npm run setup again.',
+  throw new Error(
+    'Connect this directory with Swig MCP app-env, then rerun the same setup command.',
   );
-console.log('Private keys stay in .local. Run npm run build, then npm start.');
+console.log(
+  `Private keys stay in .local. Run npm run build, then npm start.\nUser portfolio: ${appOrigin}/\nDeveloper console: npm run admin`,
+);

@@ -50,7 +50,11 @@ import {
   confirmedSlot,
 } from './commands';
 import { DemoState, appWalletSchema, type SelectedWallet } from './state';
-import { validateMarketPolicy, validateWalletPolicy } from './policy';
+import {
+  loadWalletPolicy,
+  validateMarketPolicy,
+  validateWalletPolicy,
+} from './policy';
 import { getCommand } from './commands';
 import { verifyEd25519 } from './security';
 
@@ -137,6 +141,7 @@ export class TradingDesk {
     readonly keys: Keypair[],
     readonly policyId = '',
     readonly walletTemplateId = '',
+    readonly roleTemplateIds?: readonly string[],
   ) {
     state.db.exec(
       'CREATE TABLE IF NOT EXISTS agent_settings (owner TEXT NOT NULL, agent INTEGER NOT NULL, paused INTEGER NOT NULL, PRIMARY KEY(owner, agent))',
@@ -174,11 +179,13 @@ export class TradingDesk {
       throw new Error(
         'Resume the pending transaction before creating the application wallet.',
       );
-    const template = await this.client.walletTemplates.get(
-      this.walletTemplateId,
-    );
     const { mint } = marketAddresses(this.program);
-    validateWalletPolicy(template, mint.toBase58());
+    const template = await loadWalletPolicy(
+      this.client,
+      this.walletTemplateId,
+      mint.toBase58(),
+      this.roleTemplateIds,
+    );
     const authorities = [
       {
         roleTemplateId: template.initialRole.id,

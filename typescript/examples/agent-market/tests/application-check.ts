@@ -16,7 +16,7 @@ import { TradingDesk } from '../server/desk';
 import { DeveloperAccess } from '../server/developer';
 import { createApp } from '../server/app';
 import { getCommand } from '../server/commands';
-import { validateWalletPolicy } from '../server/policy';
+import { loadWalletPolicy, validateWalletPolicy } from '../server/policy';
 import {
   AGENT_BUDGET,
   DEVNET_GENESIS,
@@ -324,10 +324,13 @@ test('developer access is independent of user sessions and is revoked on logout 
   assert.equal(developer.authenticated(session), false);
 });
 
-test('HTTP authorization separates owners from developer actions and rejects cross-origin writes before execution', async () => {
+test('the configured origin serves both views, keeps authorization local, and exposes no pause control', async () => {
   const { state, desk, requests } = fixture();
   const developer = new DeveloperAccess();
-  const server = createServer(createApp(desk, developer, template.name));
+  const appOrigin = 'http://127.0.0.1:4295';
+  const server = createServer(
+    createApp(desk, developer, template.name, appOrigin),
+  );
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
@@ -344,7 +347,8 @@ test('HTTP authorization separates owners from developer actions and rejects cro
     path: string,
     body?: unknown,
     cookie = '',
-    origin = 'http://127.0.0.1:4175',
+    origin = appOrigin,
+    host = new URL(appOrigin).host,
   ) =>
     new Promise<Response>((resolve, reject) => {
       const req = request(
@@ -352,7 +356,7 @@ test('HTTP authorization separates owners from developer actions and rejects cro
         {
           method: body === undefined ? 'GET' : 'POST',
           headers: {
-            Host: '127.0.0.1:4175',
+            Host: host,
             Origin: origin,
             'Content-Type': 'application/json',
             Cookie: cookie,
@@ -386,6 +390,39 @@ test('HTTP authorization separates owners from developer actions and rejects cro
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
   try {
+    const challenge = await call('/api/auth/challenge', { publicKey: owner });
+    assert.equal(challenge.status, 200);
+    assert.match(
+      z.object({ message: z.string() }).parse(await challenge.json()).message,
+      /URI: http:\/\/127\.0\.0\.1:4295/,
+    );
+    assert.equal(
+      (
+        await call(
+          '/api/auth/challenge',
+          { publicKey: owner },
+          '',
+          'http://127.0.0.1:4175',
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await call('/api/config', undefined, '', appOrigin, '127.0.0.1:4175'))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          '/api/agents/pause',
+          { agent: 0, paused: true },
+          `swig_session=${userToken}`,
+        )
+      ).status,
+      404,
+    );
+    assert.equal(desk.paused(owner, 0), false);
     assert.equal((await call('/api/admin/wallets')).status, 401);
     assert.equal(
       (
@@ -459,5 +496,67 @@ test('HTTP authorization separates owners from developer actions and rejects cro
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     state.db.close();
+  }
+});
+
+test('saved policy selection retains all four IDs and never falls back to another template', async () => {
+  const { state, desk, requests } = fixture();
+  assert.ok(desk.client);
+  const ids = [
+    template.initialRole.id,
+    ...template.additionalRoles.map((role) => role.id),
+  ];
+  try {
+    const selected = await loadWalletPolicy(
+      desk.client,
+      template.id,
+      mint,
+      ids,
+    );
+    assert.equal(selected.id, template.id);
+    assert.deepEqual(
+      [
+        selected.initialRole.id,
+        ...selected.additionalRoles.map((role) => role.id),
+      ],
+      ids,
+    );
+    await assert.rejects(
+      loadWalletPolicy(desk.client, '', mint),
+      /Select the saved workshop policy/,
+    );
+    await assert.rejects(
+      loadWalletPolicy(desk.client, template.id, mint, [
+        'another-owner',
+        ...ids.slice(1),
+      ]),
+      /role IDs have changed/,
+    );
+    await assert.rejects(
+      loadWalletPolicy(desk.client, template.id, mint, [
+        ...ids.slice(0, 3),
+        'another-spark',
+      ]),
+      /role IDs have changed/,
+    );
+    assert.ok(
+      requests.every((request) =>
+        request.path.endsWith(`/wallet-templates/${template.id}`),
+      ),
+    );
+  } finally {
+    state.db.close();
+  }
+  const changed = fixture({
+    policy: { ...template, id: 'a-different-policy' },
+  });
+  assert.ok(changed.desk.client);
+  try {
+    await assert.rejects(
+      loadWalletPolicy(changed.desk.client, template.id, mint),
+      /Wallet template response ID mismatch/,
+    );
+  } finally {
+    changed.state.db.close();
   }
 });

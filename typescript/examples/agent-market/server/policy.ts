@@ -1,6 +1,37 @@
-import type { RoleTemplate, WalletTemplate } from '@swig-wallet/developer-sdk';
+import type {
+  RoleTemplate,
+  WalletTemplate,
+  SwigClient,
+} from '@swig-wallet/developer-sdk';
 import { AGENT_BUDGET, WINDOW } from './market';
 import { agents } from '../src/assets';
+
+export async function loadWalletPolicy(
+  client: SwigClient,
+  walletTemplateId: string,
+  mint: string,
+  roleTemplateIds?: readonly string[],
+): Promise<WalletTemplate> {
+  if (!walletTemplateId)
+    throw new Error(
+      'Select the saved workshop policy with npm run setup -- --wallet-template-id <id>.',
+    );
+  const template = await client.walletTemplates.get(walletTemplateId);
+  validateWalletPolicy(template, mint);
+  const ids = [
+    template.initialRole.id,
+    ...template.additionalRoles.map((role) => role.id),
+  ];
+  if (
+    roleTemplateIds &&
+    (roleTemplateIds.length !== ids.length ||
+      ids.some((id, index) => id !== roleTemplateIds[index]))
+  )
+    throw new Error(
+      'The saved policy role IDs have changed. Select a new policy explicitly in setup.',
+    );
+  return template;
+}
 
 export function validateMarketPolicy(role: RoleTemplate, mint: string): void {
   if (

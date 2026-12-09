@@ -150,21 +150,6 @@ export async function selectWallet(
   walletSchema.parse(await response.json());
 }
 
-export async function pauseAgent(
-  owner: string,
-  agent: number,
-  paused: boolean,
-): Promise<void> {
-  const response = await fetch('/api/agents/pause', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Swig-Owner': owner },
-    body: JSON.stringify({ agent, paused }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  await requireSuccess(response);
-  z.object({ ok: z.literal(true) }).parse(await response.json());
-}
-
 export async function cancelApproval(
   owner: string,
   id: string,
