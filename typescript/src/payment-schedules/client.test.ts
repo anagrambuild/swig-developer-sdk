@@ -11,6 +11,7 @@ const id = '11111111-1111-4111-8111-111111111111';
 const otherId = '22222222-2222-4222-8222-222222222222';
 const address = '11111111111111111111111111111111';
 const mint = 'So11111111111111111111111111111111111111112';
+const destination = 'ComputeBudget111111111111111111111111111111';
 const signature = bs58.encode(new Uint8Array(64).fill(1));
 const firstDueAt = '2027-01-31T12:00:00Z';
 const huge = 18446744073709551615n;
@@ -136,7 +137,7 @@ test.each([
   {
     token: false,
     recurring: false,
-    action: { type: 'solDestinationLimit', amount: huge, destination: address },
+    action: { type: 'solDestinationLimit', amount: huge, destination },
   },
   {
     token: false,
@@ -145,7 +146,7 @@ test.each([
       type: 'solRecurringDestinationLimit',
       recurringAmount: huge,
       window: 100n,
-      destination: address,
+      destination,
     },
   },
   {
@@ -155,7 +156,7 @@ test.each([
       type: 'tokenDestinationLimit',
       mint,
       amount: huge,
-      destination: address,
+      destination,
     },
   },
   {
@@ -166,7 +167,7 @@ test.each([
       mint,
       recurringAmount: huge,
       window: 100n,
-      destination: address,
+      destination,
     },
   },
 ])(
@@ -176,8 +177,10 @@ test.each([
     const { client, requests } = fixture({
       schedule: {
         ...schedule(),
+        destinationAddress: destination,
         terms: {
           ...schedule().terms,
+          recipientOwner: token ? mint : destination,
           nativeSol: token ? undefined : {},
           token: token ? { mint } : undefined,
           cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
