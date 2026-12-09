@@ -58,6 +58,15 @@ pub enum WalletPermission {
     },
     StakeAll,
     SubAccount,
+    /// The role's USD budget in micro-USD (1 USD is 1,000,000), priced by a signed oracle quote.
+    OracleLimit {
+        amount: u64,
+    },
+    /// A micro-USD budget that refills to `recurring_amount` once `window` slots have passed.
+    OracleRecurringLimit {
+        recurring_amount: u64,
+        window: u64,
+    },
 }
 
 impl From<PolicyPermission> for WalletPermission {
@@ -133,6 +142,14 @@ impl From<PolicyPermission> for WalletPermission {
             },
             PolicyPermission::StakeAll {} => Self::StakeAll,
             PolicyPermission::SubAccount {} => Self::SubAccount,
+            PolicyPermission::OracleLimit { amount } => Self::OracleLimit { amount },
+            PolicyPermission::OracleRecurringLimit {
+                recurring_amount,
+                window,
+            } => Self::OracleRecurringLimit {
+                recurring_amount,
+                window,
+            },
         }
     }
 }
@@ -210,6 +227,14 @@ impl From<WalletPermission> for AddRoleAction {
             },
             WalletPermission::StakeAll => Self::StakeAll {},
             WalletPermission::SubAccount => Self::SubAccount {},
+            WalletPermission::OracleLimit { amount } => Self::OracleLimit { amount },
+            WalletPermission::OracleRecurringLimit {
+                recurring_amount,
+                window,
+            } => Self::OracleRecurringLimit {
+                recurring_amount,
+                window,
+            },
         }
     }
 }

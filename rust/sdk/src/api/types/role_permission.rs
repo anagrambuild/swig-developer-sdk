@@ -115,6 +115,15 @@ pub(crate) enum RolePermission {
         current_amount: u64,
     },
     CloseSwigAuthority,
+    OracleLimit {
+        amount: u64,
+    },
+    OracleRecurringLimit {
+        recurring_amount: u64,
+        window: u64,
+        last_reset: u64,
+        current_amount: u64,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -468,6 +477,25 @@ impl TryFrom<RolePermissionValue> for RolePermission {
                     serde_json::from_value(wire.action_data).map_err(invalid)?;
                 Ok(Self::ManageAuthorizationLocks { max_duration_slots })
             }
+            28 => {
+                let Amount { amount } =
+                    serde_json::from_value(wire.action_data).map_err(invalid)?;
+                Ok(Self::OracleLimit { amount })
+            }
+            29 => {
+                let Recurring {
+                    recurring_amount,
+                    window,
+                    last_reset,
+                    current_amount,
+                } = serde_json::from_value(wire.action_data).map_err(invalid)?;
+                Ok(Self::OracleRecurringLimit {
+                    recurring_amount,
+                    window,
+                    last_reset,
+                    current_amount,
+                })
+            }
             19 => {
                 let TokenDestinationRecurring {
                     token_mint,
@@ -606,6 +634,16 @@ impl From<RolePermission> for RolePermissionValue {
                 json!({"token_mint": token_mint.to_string(), "destination": destination.to_string(), "recurring_amount": recurring_amount.to_string(), "window": window.to_string(), "last_reset": last_reset.to_string(), "current_amount": current_amount.to_string()}),
             ),
             RolePermission::CloseSwigAuthority => (20, json!({})),
+            RolePermission::OracleLimit { amount } => (28, json!({"amount": amount.to_string()})),
+            RolePermission::OracleRecurringLimit {
+                recurring_amount,
+                window,
+                last_reset,
+                current_amount,
+            } => (
+                29,
+                json!({"recurring_amount": recurring_amount.to_string(), "window": window.to_string(), "last_reset": last_reset.to_string(), "current_amount": current_amount.to_string()}),
+            ),
         };
         Self {
             action_code,

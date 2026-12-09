@@ -184,6 +184,45 @@ fn all_role_permission_variants_round_trip() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn oracle_limits_decode_from_the_backend_role_shape() -> Result<(), Box<dyn std::error::Error>> {
+    let limit: RolePermission = serde_json::from_value(json!({
+        "actionCode": 28,
+        "actionData": {"amount": "10000000"},
+    }))?;
+    assert!(limit == RolePermission::OracleLimit { amount: 10_000_000 });
+    let recurring: RolePermission = serde_json::from_value(json!({
+        "actionCode": 29,
+        "actionData": {
+            "recurring_amount": "10000000",
+            "window": "100",
+            "last_reset": "0",
+            "current_amount": "10000000",
+        },
+    }))?;
+    assert!(
+        recurring
+            == RolePermission::OracleRecurringLimit {
+                recurring_amount: 10_000_000,
+                window: 100,
+                last_reset: 0,
+                current_amount: 10_000_000,
+            }
+    );
+    for permission in [limit, recurring] {
+        let json = serde_json::to_value(&permission)?;
+        assert!(serde_json::from_value::<RolePermission>(json)? == permission);
+    }
+    for value in [
+        json!({"actionCode":28,"actionData":{"amount":10}}),
+        json!({"actionCode":28,"actionData":{}}),
+        json!({"actionCode":29,"actionData":{"recurring_amount":"1","window":"2"}}),
+    ] {
+        assert!(serde_json::from_value::<RolePermission>(value).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn role_permission_decoding_rejects_unknown_variants_and_malformed_state() {
     for value in [
         json!({"actionCode":21,"actionData":{}}),

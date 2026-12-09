@@ -123,6 +123,19 @@ fn permissions_decode_policy_and_encode_add_role_formats() -> Result<(), Box<dyn
             json!({"type":"SubAccount"}),
             json!({"subAccount":{}}),
         ),
+        (
+            OracleLimit { amount: 25_000_000 },
+            json!({"type":"OracleLimit","amount":"25000000"}),
+            json!({"oracleLimit":{"amount":"25000000"}}),
+        ),
+        (
+            OracleRecurringLimit {
+                recurring_amount: 141,
+                window: 142,
+            },
+            json!({"type":"OracleRecurringLimit","recurringAmount":"141","window":"142"}),
+            json!({"oracleRecurringLimit":{"recurringAmount":"141","window":"142"}}),
+        ),
     ];
     for (permission, policy_json, role_json) in cases {
         let policy_wire: PolicyPermission = serde_json::from_value(policy_json)?;
