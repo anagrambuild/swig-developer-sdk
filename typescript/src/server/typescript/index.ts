@@ -6,6 +6,7 @@ import {
 } from '../../core/index.js';
 import { DexClient } from '../../dex/index.js';
 import { IdpClient } from '../../idp/client.js';
+import { OracleClient } from '../../oracle/index.js';
 import { ParticipantSetsClient } from '../../participant-sets/index.js';
 import { PaymasterClient } from '../../paymaster/index.js';
 import { PaymentSchedulesClient } from '../../payment-schedules/index.js';
@@ -29,6 +30,7 @@ export class SwigClient {
   readonly idp: IdpClient;
   readonly paymaster: PaymasterClient;
   readonly paymentSchedules: PaymentSchedulesClient;
+  readonly oracle: OracleClient;
   readonly participantSets: ParticipantSetsClient;
   readonly ramp: RampClient;
   readonly transactions: TransactionsClient;
@@ -48,6 +50,7 @@ export class SwigClient {
     });
     this.idp = new IdpClient(this.#http);
     this.dex = new DexClient(this.#http, this.defaultNetwork);
+    this.oracle = new OracleClient(this.#http, this.defaultNetwork);
     this.paymaster = new PaymasterClient(this.#http, this.defaultNetwork);
     this.paymentSchedules = new PaymentSchedulesClient(
       this.#http,

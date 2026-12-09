@@ -4,6 +4,8 @@ export class SwigDeveloperSdkError extends Error {
     public readonly code: string,
     public readonly statusCode: number,
     public readonly details?: unknown,
+    /** The backend's gRPC status code, when the gateway reports one in the body. */
+    public readonly grpcCode?: number,
   ) {
     super(message);
     this.name = 'SwigDeveloperSdkError';
@@ -22,6 +24,7 @@ export class SwigDeveloperSdkError extends Error {
         optionalString(nestedError.code) ?? `HTTP_${response.status}`,
         response.status,
         nestedError.details ?? errorBody,
+        optionalInteger(nestedError.code),
       );
     }
 
@@ -31,6 +34,7 @@ export class SwigDeveloperSdkError extends Error {
       optionalString(errorBody?.code) ?? `HTTP_${response.status}`,
       response.status,
       errorBody?.details ?? body,
+      optionalInteger(errorBody?.code),
     );
   }
 
@@ -57,4 +61,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+function optionalInteger(value: unknown): number | undefined {
+  return Number.isInteger(value) ? (value as number) : undefined;
 }
