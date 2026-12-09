@@ -202,6 +202,7 @@ export type {
   RecentProjectWallet,
 } from './types/project.js';
 
+export { paymentScheduleRoleActions } from './payment-schedules/codec.js';
 export { PaymentSchedulesClient } from './payment-schedules/index.js';
 export type * from './payment-schedules/types.js';
 export { RoleTemplatesClient } from './policy-templates/roles.js';

@@ -337,33 +337,19 @@ export function validateRequiredActions(
   const programId = validateAddress(
     validateObject(programAction.program).programId,
   );
-  const action = validateObject(actions[0]);
-  const { asset, amountBaseUnits, spendingWindowSlots, recipientOwner } =
-    result.terms;
-  if (asset.kind === 'nativeSol') {
-    if (programId !== SystemProgram.programId.toBase58())
-      throw new Error('Unexpected transfer program');
-    if (result.destinationAddress !== recipientOwner)
-      throw new Error('SOL destination does not match the recipient');
-  } else {
-    if (
-      ![
-        'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-        'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
-      ].includes(programId)
-    )
-      throw new Error('Unexpected transfer program');
-    const [destination] = PublicKey.findProgramAddressSync(
-      [
-        new PublicKey(recipientOwner).toBytes(),
-        new PublicKey(programId).toBytes(),
-        new PublicKey(asset.mint).toBytes(),
-      ],
-      new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+  const expectedActions = paymentScheduleRoleActions(result);
+  const expectedProgram = expectedActions[1];
+  if (
+    expectedProgram?.type !== 'program' ||
+    programId !== expectedProgram.programId
+  )
+    throw new Error(
+      result.terms.asset.kind === 'token'
+        ? 'Transfer program does not match the token destination'
+        : 'Unexpected transfer program',
     );
-    if (destination.toBase58() !== result.destinationAddress)
-      throw new Error('Transfer program does not match the token destination');
-  }
+  const action = validateObject(actions[0]);
+  const { asset, amountBaseUnits, spendingWindowSlots } = result.terms;
   const name =
     asset.kind === 'token'
       ? spendingWindowSlots === undefined
@@ -388,25 +374,72 @@ export function validateRequiredActions(
   ) {
     throw new Error('Role permission does not match the schedule');
   }
-  const destination = result.destinationAddress;
+  return expectedActions;
+}
+
+/** Rebuild the exact destination limit and transfer permission for a saved schedule. */
+export function paymentScheduleRoleActions(
+  schedule: PaymentSchedule,
+): AddRoleAction[] {
+  const {
+    asset,
+    amountBaseUnits,
+    cadence,
+    spendingWindowSlots,
+    recipientOwner,
+  } = schedule.terms;
+  const destination = validateAddress(schedule.destinationAddress);
+  const recipient = validateAddress(recipientOwner);
+  amount(amountBaseUnits);
+  wireCadence(cadence);
+  if (cadence === 'oneTime') {
+    if (spendingWindowSlots !== undefined)
+      throw new Error('One-time payments do not have a spending window');
+  } else {
+    amount(spendingWindowSlots);
+  }
+  let programId: string;
   let limit: AddRoleAction;
   if (asset.kind === 'token') {
+    const mint = validateAddress(asset.mint);
+    const matchingProgram = [
+      'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+      'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+    ].find((candidate) => {
+      const [tokenAccount] = PublicKey.findProgramAddressSync(
+        [
+          new PublicKey(recipient).toBytes(),
+          new PublicKey(candidate).toBytes(),
+          new PublicKey(mint).toBytes(),
+        ],
+        new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+      );
+      return tokenAccount.toBase58() === destination;
+    });
+    if (matchingProgram === undefined)
+      throw new Error('Transfer program does not match the token destination');
+    programId = matchingProgram;
     limit =
       spendingWindowSlots === undefined
         ? {
             type: 'tokenDestinationLimit',
-            mint: asset.mint,
+            mint,
             amount: amountBaseUnits,
             destination,
           }
         : {
             type: 'tokenRecurringDestinationLimit',
-            mint: asset.mint,
+            mint,
             recurringAmount: amountBaseUnits,
             window: spendingWindowSlots,
             destination,
           };
   } else {
+    if (asset.kind !== 'nativeSol')
+      throw new Error('Unsupported schedule asset');
+    if (destination !== recipient)
+      throw new Error('SOL destination does not match the recipient');
+    programId = SystemProgram.programId.toBase58();
     limit =
       spendingWindowSlots === undefined
         ? { type: 'solDestinationLimit', amount: amountBaseUnits, destination }
