@@ -157,6 +157,14 @@ function permission(value: unknown): AddRoleAction {
         recurringAmount: amount(value.recurringAmount),
         window: amount(value.window),
       };
+    case 'OracleLimit':
+      return { type: 'oracleLimit', amount: amount(value.amount) };
+    case 'OracleRecurringLimit':
+      return {
+        type: 'oracleRecurringLimit',
+        recurringAmount: amount(value.recurringAmount),
+        window: amount(value.window),
+      };
     default:
       throw new Error('Unknown template permission');
   }
