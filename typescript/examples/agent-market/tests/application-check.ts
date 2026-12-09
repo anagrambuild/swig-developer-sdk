@@ -13,9 +13,8 @@ import { SwigClient, type WalletTemplate } from '@swig-wallet/developer-sdk';
 import { z } from 'zod';
 import { DemoState } from '../server/state';
 import { TradingDesk } from '../server/desk';
-import { DeveloperAccess } from '../server/developer';
 import { createApp } from '../server/app';
-import { getCommand } from '../server/commands';
+import { getCommand, saveCommand } from '../server/commands';
 import { loadWalletPolicy, validateWalletPolicy } from '../server/policy';
 import {
   AGENT_BUDGET,
@@ -311,26 +310,10 @@ test('wallet policies reject broader agents, wrong order, missing agents and sto
   );
 });
 
-test('developer access is independent of user sessions and is revoked on logout or restart', () => {
-  const developer = new DeveloperAccess();
-  assert.throws(
-    () => developer.login(randomBytes(32).toString('hex')),
-    /launcher/,
-  );
-  const session = developer.login(developer.launchToken);
-  assert.equal(developer.authenticated(session), true);
-  assert.equal(new DeveloperAccess().authenticated(session), false);
-  developer.logout(session);
-  assert.equal(developer.authenticated(session), false);
-});
-
-test('the configured origin serves both views, keeps authorization local, and exposes no pause control', async () => {
+test('the configured origin serves both views, opens admin without login, and exposes no pause control', async () => {
   const { state, desk, requests } = fixture();
-  const developer = new DeveloperAccess();
   const appOrigin = 'http://127.0.0.1:4295';
-  const server = createServer(
-    createApp(desk, developer, template.name, appOrigin),
-  );
+  const server = createServer(createApp(desk, template.name, appOrigin));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
@@ -423,74 +406,51 @@ test('the configured origin serves both views, keeps authorization local, and ex
       404,
     );
     assert.equal(desk.paused(owner, 0), false);
-    assert.equal((await call('/api/admin/wallets')).status, 401);
+    const wallets = await call('/api/admin/wallets');
+    assert.equal(wallets.status, 200);
+    assert.deepEqual(await wallets.json(), { wallets: [] });
     assert.equal(
-      (
-        await call(
-          '/api/admin/trade',
-          { owner, agent: 0, kind: 'trade' },
-          `swig_session=${userToken}`,
-        )
-      ).status,
-      401,
-    );
-    assert.equal(
-      (
-        await call(
-          '/api/agents/action',
-          { agent: 0, kind: 'trade' },
-          `swig_session=${userToken}`,
-        )
-      ).status,
-      400,
-    );
-    assert.equal(
-      (
-        await call(
-          '/api/admin/session',
-          { token: developer.launchToken },
-          '',
-          'https://unrelated.example',
-        )
-      ).status,
-      403,
-    );
-    const login = await call('/api/admin/session', {
-      token: developer.launchToken,
-    });
-    assert.equal(login.status, 200);
-    const cookie = login.headers.get('set-cookie')?.split(';')[0];
-    assert.ok(cookie);
-    assert.equal(
-      (await call('/api/admin/wallets', undefined, cookie)).status,
-      200,
-    );
-    assert.equal(
-      (
-        await call(
-          '/api/admin/trade',
-          { owner, agent: 0, kind: 'trade' },
-          cookie,
-        )
-      ).status,
+      (await call('/api/admin/trade', { owner, agent: 0, kind: 'trade' }))
+        .status,
       404,
     );
     assert.equal(
-      (
-        await call(
-          '/api/admin/trade',
-          { owner, agent: 0, kind: 'grant' },
-          cookie,
-        )
-      ).status,
+      (await call('/api/admin/trade', { owner, agent: 0, kind: 'grant' }))
+        .status,
       400,
     );
-    assert.equal((await call('/api/wallet/create', {}, cookie)).status, 401);
+    assert.equal((await call('/api/admin/session', {})).status, 404);
+    assert.equal((await call('/api/admin/logout', {})).status, 404);
+    assert.equal((await call('/api/wallet/create', {})).status, 401);
     assert.equal(requests.length, 0);
-    await call('/api/admin/logout', {}, cookie);
+
+    const created = await desk.create(owner);
+    saveCommand(state, { ...created, status: 'confirmed' });
+    assert.ok(created.wallet && created.config);
+    state.selectWallet(owner, {
+      wallet: created.wallet,
+      config: created.config,
+    });
+    desk.prepare = async (selectedOwner, agent, kind) => {
+      assert.equal(selectedOwner, owner);
+      assert.equal(agent, 0);
+      assert.equal(kind, 'trade');
+      return { ...created, kind: 'trade', status: 'submit' };
+    };
+    desk.advance = async (command) => ({ ...command, status: 'confirmed' });
+    const listed = await call('/api/admin/wallets');
+    assert.deepEqual(await listed.json(), {
+      wallets: [{ owner, wallet: created.wallet, config: created.config }],
+    });
+    const trade = await call('/api/admin/trade', {
+      owner,
+      agent: 0,
+      kind: 'trade',
+    });
+    assert.equal(trade.status, 200);
     assert.equal(
-      (await call('/api/admin/wallets', undefined, cookie)).status,
-      401,
+      z.object({ status: z.string() }).parse(await trade.json()).status,
+      'confirmed',
     );
   } finally {
     server.closeAllConnections();

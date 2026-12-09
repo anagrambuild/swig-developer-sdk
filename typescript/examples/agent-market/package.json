@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "node scripts/run.mjs start",
-    "admin": "node scripts/run.mjs admin",
     "build": "node scripts/run.mjs build",
     "test": "tsx --test tests/*-check.ts",
     "format": "prettier --check . --ignore-path .gitignore",

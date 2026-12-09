@@ -515,17 +515,6 @@ footer {
   color: var(--muted);
   margin-bottom: 0;
 }
-.admin-login {
-  margin-top: 0;
-  padding: 28px;
-}
-.launch-command {
-  display: block;
-  padding: 15px;
-  background: #f3f5fa;
-  border-radius: 6px;
-  margin: 18px 0;
-}
 .wallet-picker label {
   display: block;
   font-size: 12px;

@@ -96,14 +96,7 @@ const session = loginSchema.parse(
 );
 assert.equal(session.owner, owner.publicKey.toBase58());
 console.log(`Authenticated Devnet test owner ${session.owner}.`);
-await assert.rejects(request('/api/admin/wallets'), /401/);
-const launcher = await readFile('.local/developer.html', 'utf8');
-const token = /#login=([a-f0-9]{64})/.exec(launcher)?.[1];
-assert.ok(
-  token,
-  'Start the server to generate its private developer launcher.',
-);
-await request('/api/admin/session', { token });
+await request('/api/admin/wallets');
 async function complete(command: z.infer<typeof commandSchema>) {
   const developer = ['trade', 'probe'].includes(command.kind);
   for (

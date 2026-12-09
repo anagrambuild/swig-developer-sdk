@@ -202,6 +202,9 @@ function UserPortfolio() {
   async function activate(): Promise<void> {
     const account = await signIn();
     if (!(await refresh()).applicationWallet) {
+      setNotice(
+        'Creating your app wallet. The project paymaster covers the fees.',
+      );
       const creation = await finishCommand(
         await createAppWallet(account),
         account,
@@ -249,6 +252,14 @@ function UserPortfolio() {
           swig <span>/ practice</span>
         </a>
         <div className="account">
+          <a
+            className="text-button"
+            href="https://dashboard.onswig.com/mcp/market"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Toybox market ↗
+          </a>
           <span className="network-dot" />
           Devnet
           {desk?.owner && (
@@ -314,17 +325,14 @@ function UserPortfolio() {
             <button
               className="primary"
               disabled={busy || !config?.configured}
-              onClick={() =>
-                void run(async () => {
-                  await signIn();
-                })
-              }
+              onClick={() => void run(activate)}
             >
-              {busy ? 'Connecting…' : 'Connect Phantom ↗'}
+              {busy ? 'Setting up your wallet…' : 'Connect Phantom ↗'}
             </button>
             <p className="small muted">
-              Use Phantom’s Testnet Mode with Solana set to Devnet. PLAY and all
-              ten shares are fictional.
+              Connecting creates your app wallet with fees paid by the project
+              paymaster. Use Phantom on Devnet. PLAY and all ten shares are
+              fictional.
             </p>
             {config && !config.configured && (
               <p className="negative">
@@ -345,7 +353,7 @@ function UserPortfolio() {
                 <h2>
                   {desk.applicationWallet
                     ? 'Approve your agents'
-                    : 'Create your app wallet'}
+                    : 'Set up your practice wallet'}
                 </h2>
                 <p>
                   Your saved policy gives Scout, Sage and Spark up to{' '}
@@ -370,7 +378,7 @@ function UserPortfolio() {
                       ? 'Waiting for confirmation…'
                       : desk.applicationWallet
                         ? 'Continue setup'
-                        : 'Create app wallet'}
+                        : 'Retry setup'}
                   </button>
                 </div>
               </section>
