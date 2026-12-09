@@ -51,6 +51,25 @@ chain confirmation or fiat settlement.
 See the [Rust examples](https://github.com/anagrambuild/swig-developer-sdk/tree/main/rust/examples)
 for complete configuration, signing, sponsorship, and confirmation flows.
 
+## Oracle USD limits
+
+A role with an oracle USD limit needs a signed price quote right before each
+SignV2 it signs.
+
+- `client.get_oracle_quote(GetOracleQuoteArgs { swig_config_address, writable_accounts })`
+  requests one for the SignV2's writable accounts (1 to 100) on the client's
+  network. `quote.charge(&mint, amount)` returns the micro-USD the program
+  charges, and `quote.is_fresh(slot)` whether the program still accepts the
+  quote: from `quote.slot` through `quote.expires_after_slot`, 16 slots later.
+- `attach_oracle_quote(&prepared, &quote)` returns the prepared transaction with
+  the quote placed right before the first SignV2 and recorded in `oracle_quote`.
+  It refuses a transaction with outer signatures. To refresh a stale quote,
+  attach a new one to the unsigned transaction; it replaces the old one in
+  place. A passkey (secp256r1) signature lives in the secp256r1 instruction data
+  and survives a refresh, but Ed25519 signers must sign after it.
+- `decode_swig_oracle_failure(&transaction, &error)` names the oracle-limit
+  failure of a Swig instruction, such as a stale quote or a spent budget.
+
 ## Releases
 
 Merging a new version in `rust/sdk/Cargo.toml` to `main` runs formatting, tests,

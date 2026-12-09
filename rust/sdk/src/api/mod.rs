@@ -48,3 +48,5 @@ pub(crate) mod submit_ramp_transfer;
 pub(crate) mod prepare_x402_payment;
 
 pub(crate) mod reservation;
+
+pub(crate) mod create_oracle_quote;

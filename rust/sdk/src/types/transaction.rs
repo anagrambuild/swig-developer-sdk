@@ -1,7 +1,7 @@
 pub use solana_hash::Hash as RecentBlockhash;
 use solana_transaction::versioned::VersionedTransaction;
 
-use crate::{Network, ParticipantSetApprovalPlan, WalletAddressInfo, WalletAuthority};
+use crate::{Network, OracleQuote, ParticipantSetApprovalPlan, WalletAddressInfo, WalletAuthority};
 
 #[derive(Clone)]
 pub struct ClientSignatureRequest {
@@ -87,6 +87,8 @@ pub struct PreparedTransaction {
     pub recent_blockhash: Option<RecentBlockhash>,
     pub signature_requests: Vec<ClientSignatureRequest>,
     pub participant_set_approval_plan: Option<ParticipantSetApprovalPlan>,
+    /// The quote `attach_oracle_quote` placed in the transaction; `None` as prepared.
+    pub oracle_quote: Option<OracleQuote>,
 }
 
 use crate::api::types::{
@@ -157,6 +159,7 @@ impl TryFrom<ApiPreparedTransaction> for PreparedTransaction {
                 .participant_set_approval_plan
                 .map(TryInto::try_into)
                 .transpose()?,
+            oracle_quote: None,
         })
     }
 }

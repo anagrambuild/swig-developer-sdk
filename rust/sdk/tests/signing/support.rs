@@ -122,6 +122,7 @@ pub(super) fn preparation(
         recent_blockhash: Some(blockhash),
         signature_requests: requests,
         participant_set_approval_plan: None,
+        oracle_quote: None,
     })
 }
 
@@ -246,5 +247,6 @@ pub(super) fn lock_preparation(
             counter,
         }],
         participant_set_approval_plan: None,
+        oracle_quote: None,
     })
 }

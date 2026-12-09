@@ -75,6 +75,7 @@ pub(crate) fn prepared(versioned: bool) -> PreparedTransaction {
         recent_blockhash: Some(RecentBlockhash::new_from_array([3; 32])),
         signature_requests: vec![],
         participant_set_approval_plan: None,
+        oracle_quote: None,
     }
 }
 
@@ -222,6 +223,7 @@ fn legacy_and_versioned_transactions_round_trip_without_changing_bytes(
         assert!(json.get("kind").is_none());
         let native = decode_prepared(json)?;
         assert_eq!(bincode::serialize(&native.transaction)?, original_bytes);
+        assert!(native.oracle_quote.is_none());
         let wallet = native.wallet.ok_or("missing wallet metadata")?;
         assert_eq!(wallet.swig_config_address, Pubkey::new_from_array([4; 32]));
         assert_eq!(wallet.wallet_address, Pubkey::new_from_array([5; 32]));
