@@ -355,13 +355,31 @@ export function validateRequiredActions(
   ) {
     throw new Error('Role permission does not match the schedule');
   }
-  const destination = result.destinationAddress;
+  return paymentScheduleRoleActions(result);
+}
+
+/** Rebuild the exact destination permission for a schedule fetched after a reload. */
+export function paymentScheduleRoleActions(
+  schedule: PaymentSchedule,
+): AddRoleAction[] {
+  const { asset, amountBaseUnits, cadence, spendingWindowSlots } =
+    schedule.terms;
+  const destination = validateAddress(schedule.destinationAddress);
+  amount(amountBaseUnits);
+  wireCadence(cadence);
+  if (cadence === 'oneTime') {
+    if (spendingWindowSlots !== undefined)
+      throw new Error('One-time payments do not have a spending window');
+  } else {
+    amount(spendingWindowSlots);
+  }
   if (asset.kind === 'token') {
+    const mint = validateAddress(asset.mint);
     return spendingWindowSlots === undefined
       ? [
           {
             type: 'tokenDestinationLimit',
-            mint: asset.mint,
+            mint,
             amount: amountBaseUnits,
             destination,
           },
@@ -369,13 +387,14 @@ export function validateRequiredActions(
       : [
           {
             type: 'tokenRecurringDestinationLimit',
-            mint: asset.mint,
+            mint,
             recurringAmount: amountBaseUnits,
             window: spendingWindowSlots,
             destination,
           },
         ];
   }
+  if (asset.kind !== 'nativeSol') throw new Error('Unsupported schedule asset');
   return spendingWindowSlots === undefined
     ? [{ type: 'solDestinationLimit', amount: amountBaseUnits, destination }]
     : [

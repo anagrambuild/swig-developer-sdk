@@ -89,12 +89,17 @@ export interface CancelPaymentScheduleResult {
   /** Cancellation stops new submissions; this payment still needs reconciliation. */
   inFlightPaymentId?: string;
 }
-export interface PaymentScheduleFilter {
-  status: PaymentScheduleStatus;
-}
+export type PaymentScheduleFilter =
+  | { status: PaymentScheduleStatus; swigConfigAddress?: never }
+  | { swigConfigAddress: string; status?: never };
 export type ScheduledPaymentFilter =
-  | { scheduleId: string; status?: never }
-  | { status: ScheduledPaymentStatus; scheduleId?: never };
+  | { scheduleId: string; status?: never; swigConfigAddress?: never }
+  | {
+      status: ScheduledPaymentStatus;
+      scheduleId?: never;
+      swigConfigAddress?: never;
+    }
+  | { swigConfigAddress: string; scheduleId?: never; status?: never };
 export interface ListPaymentSchedulesArgs {
   network?: Network;
   filters?: PaymentScheduleFilter[];

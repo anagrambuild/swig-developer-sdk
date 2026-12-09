@@ -203,7 +203,11 @@ export class PaymentSchedulesClient {
       schedules.some(
         (item) =>
           item.terms.network !== network ||
-          (args.filters ?? []).some((filter) => item.status !== filter.status),
+          (args.filters ?? []).some((filter) =>
+            filter.status !== undefined
+              ? item.status !== filter.status
+              : item.terms.swigConfigAddress !== filter.swigConfigAddress,
+          ),
       )
     ) {
       throw new Error('Schedule list does not match requested filters');
@@ -249,13 +253,19 @@ export class PaymentSchedulesClient {
   };
 
   summary = async (
-    args: { network?: Network } = {},
+    args: { network?: Network; swigConfigAddress?: string } = {},
   ): Promise<PaymentScheduleSummary> => {
     const network = codec.wireNetwork(
       codec.validateNetwork(args.network ?? this.defaultNetwork),
     );
+    const query = new URLSearchParams({ network });
+    if (args.swigConfigAddress !== undefined)
+      query.set(
+        'swigConfigAddress',
+        codec.validateAddress(args.swigConfigAddress),
+      );
     const result = codec.validateObject(
-      await this.http.get<unknown>(`${path}/summary?network=${network}`),
+      await this.http.get<unknown>(`${path}/summary?${query}`),
     );
     return {
       activeSchedules: codec.parseU64(result.activeSchedules ?? '0'),
@@ -277,6 +287,10 @@ function parseScheduleFilters(filters: PaymentScheduleFilter[]) {
     seen.add(key);
     if (key === 'status' && filter.status !== undefined)
       return { status: codec.wireScheduleStatus(filter.status) };
+    if (key === 'swigConfigAddress')
+      return {
+        swigConfigAddress: codec.validateAddress(filter.swigConfigAddress),
+      };
     throw new Error('Invalid schedule filter');
   });
 }
@@ -292,6 +306,10 @@ function parsePaymentFilters(filters: ScheduledPaymentFilter[]) {
       return { status: codec.wirePaymentStatus(filter.status) };
     if (key === 'scheduleId')
       return { scheduleId: codec.validateUuid(filter.scheduleId) };
+    if (key === 'swigConfigAddress')
+      return {
+        swigConfigAddress: codec.validateAddress(filter.swigConfigAddress),
+      };
     throw new Error('Invalid payment filter');
   });
 }
