@@ -98,6 +98,41 @@ def explain(transaction: str, error: object) -> str | None:
             True,
         ),
         (
+            """from swig_developer_sdk import (
+    OracleQuoteMode, OracleQuoteRequirement, PreparedTransaction, SwigClient,
+    SwigDeveloperSdkError, WalletAuthority,
+)
+
+agent: WalletAuthority = {"ed25519": {"public_key": "key"}}
+
+async def spend(client: SwigClient, mode: OracleQuoteMode) -> PreparedTransaction:
+    wallet = client.wallets.use("config", requester_authority=agent)
+    try:
+        prepared = await wallet.transfer.sol(
+            fee_payer="payer", destination="dest", amount=1, oracle_quote=mode,
+        )
+    except SwigDeveloperSdkError as error:
+        if error.prepared is None:
+            raise
+        return await client.oracle.refresh_quote(error.prepared)
+    requirement: OracleQuoteRequirement | None = prepared.oracle_quote_requirement
+    if requirement is not None:
+        print(requirement.developer_signer, requirement.writable_accounts[0])
+    await wallet.prepare(fee_payer="payer", operations=[], oracle_quote="defer")
+    return prepared
+""",
+            True,
+        ),
+        (
+            """from swig_developer_sdk import SwigClient
+async def invalid(client: SwigClient) -> None:
+    await client.wallets.use("config").transfer.sol(
+        fee_payer="payer", destination="dest", amount=1, oracle_quote="later",
+    )
+""",
+            False,
+        ),
+        (
             """from swig_developer_sdk import PreparedTransaction
 def invalid(prepared: PreparedTransaction) -> int:
     return prepared.oracle_quote.slot

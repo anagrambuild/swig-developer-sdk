@@ -5,7 +5,7 @@ import re
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from solders.message import MessageV0
 from solders.pubkey import Pubkey
@@ -24,8 +24,11 @@ from .signing import (
     SWIG_PROGRAM_ID,
     _MutableTransaction,
 )
-from .transactions import PreparedTransaction
-from .wallets import SwigRole
+from .transactions import _MAX_QUOTED_ACCOUNTS, PreparedTransaction, _is_public_key
+
+if TYPE_CHECKING:
+    # The wallets module quotes through this one; the role is only an annotation.
+    from .wallets import SwigRole
 
 ED25519_PROGRAM_ID = "Ed25519SigVerify111111111111111111111111111"
 # A quote is accepted for this many slots after the slot it was stamped with.
@@ -47,7 +50,6 @@ _MESSAGE_AT = 112
 _QUOTE_HEADER_LEN = 17
 _PRICE_LEN = 41
 _MAX_PRICES = 10
-_MAX_QUOTED_ACCOUNTS = 100
 _MAX_ACCOUNT_KEYS = 256
 _PACKET_DATA_SIZE = 1232
 
@@ -319,6 +321,24 @@ class OracleClient:
             ) from error
         return parse_oracle_quote(response)
 
+    async def refresh_quote(self, prepared: PreparedTransaction) -> PreparedTransaction:
+        """Fetch a fresh quote for a prepared transaction and attach it.
+
+        The quote replaces an older one. A passkey (secp256r1) signature already
+        in the transaction stays valid; ed25519 signatures go on after the
+        refresh, since the quote is part of the message they sign. Network
+        resolves from the prepared transaction then client.
+        """
+        requirement = prepared.oracle_quote_requirement
+        if requirement is None:
+            raise ValueError("The prepared transaction has no oracle quote requirement")
+        quote = await self.get_quote(
+            swig_config_address=requirement.swig_config_address,
+            writable_accounts=requirement.writable_accounts,
+            network=prepared.network,
+        )
+        return attach_oracle_quote(prepared, quote)
+
 
 def attach_oracle_quote(
     prepared: PreparedTransaction, quote: OracleQuote
@@ -548,14 +568,6 @@ def _price(message: bytes, start: int) -> OracleQuotePrice:
         usd_rate=int.from_bytes(message[start + 32 : start + 40], "little"),
         usd_shift=usd_shift,
     )
-
-
-def _is_public_key(value: str) -> bool:
-    try:
-        Pubkey.from_string(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _invalid(reason: str) -> SwigResponseError:

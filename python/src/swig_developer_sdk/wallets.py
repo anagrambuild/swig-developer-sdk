@@ -25,14 +25,19 @@ from .common import (
     wallet_authority_to_wire,
 )
 from .core import HttpClient
-from .errors import SwigResponseError
+from .errors import SwigDeveloperSdkError, SwigOracleQuoteError, SwigResponseError
+from .oracle import OracleClient
 from .transactions import (
     PreparedTransaction,
     PreparedTransactionsResult,
     normalize_prepared_transaction,
     normalize_prepared_transactions_result,
+    prepared_transactions_result,
 )
 from .x402 import WalletX402Client
+
+# An oracle USD limit charges SOL at the wrapped SOL price.
+_WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +138,10 @@ class TransferTokenOperation:
 PrepareOperation: TypeAlias = TransferSolOperation | TransferTokenOperation
 WalletAuthorityKind: TypeAlias = Literal["ed25519", "secp256k1", "secp256r1"]
 SwigAssetKind: TypeAlias = Literal["unspecified", "token", "native-sol"]
+# How a spend by a role with an oracle USD limit gets its price quote: attached
+# at once ("auto"), or left for OracleClient.refresh_quote after slow signing
+# such as a passkey prompt ("defer").
+OracleQuoteMode: TypeAlias = Literal["auto", "defer"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,6 +410,39 @@ class WalletsClient:
     ) -> None:
         self._http = http
         self._default_network = default_network
+        self._oracle = OracleClient(http, default_network)
+
+    async def _quote(
+        self,
+        prepared: PreparedTransaction,
+        mode: OracleQuoteMode,
+        debited_mints: Sequence[str],
+    ) -> PreparedTransaction:
+        """Attach a quote when the backend reports the role's oracle limit needs one.
+
+        A quoting failure keeps the unquoted transaction on the error as
+        ``prepared``, so the caller can quote it again with
+        ``OracleClient.refresh_quote``. A debited mint the quote does not price
+        raises ORACLE_MINT_NOT_QUOTED with the quoted transaction instead.
+        """
+        if prepared.oracle_quote_requirement is None or mode == "defer":
+            return prepared
+        try:
+            quoted = await self._oracle.refresh_quote(prepared)
+        except SwigDeveloperSdkError as error:
+            error.prepared = prepared
+            raise
+        quote = quoted.oracle_quote
+        for mint in debited_mints:
+            if quote is None or all(price.mint != mint for price in quote.prices):
+                raise SwigOracleQuoteError(
+                    f"The quote service did not price {mint}, so the spend would "
+                    "fail on chain",
+                    "ORACLE_MINT_NOT_QUOTED",
+                    400,
+                    prepared=quoted,
+                )
+        return quoted
 
     async def create(
         self,
@@ -566,11 +608,14 @@ class WalletsClient:
         operations: Sequence[PrepareOperation],
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransactionsResult:
         """Prepare an ordered group of operations without signing or submitting.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transactions come back quoted unless
+        oracle_quote is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         authority = _requester_authority(wallet, requester_authority)
         response = await self._http.post(
@@ -583,7 +628,20 @@ class WalletsClient:
                 "operations": [_operation_to_wire(item) for item in operations],
             },
         )
-        return normalize_prepared_transactions_result(response)
+        result = normalize_prepared_transactions_result(response)
+        debited_mints = tuple(
+            item.mint if isinstance(item, TransferTokenOperation) else _WRAPPED_SOL_MINT
+            for item in operations
+        )
+        transactions = tuple(
+            [
+                await self._quote(transaction, oracle_quote, debited_mints)
+                for transaction in result.transactions
+            ]
+        )
+        return prepared_transactions_result(
+            transactions, wallet=result.wallet, network=result.network
+        )
 
     async def transfer_sol(
         self,
@@ -594,14 +652,17 @@ class WalletsClient:
         amount: Amount,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare a SOL transfer. amount is lamports as an integer or decimal string.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transfer comes back quoted unless oracle_quote
+        is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         authority = _requester_authority(wallet, requester_authority)
-        return normalize_prepared_transaction(
+        prepared = normalize_prepared_transaction(
             await self._http.post(
                 "/transaction/transfer/sol",
                 {
@@ -614,6 +675,7 @@ class WalletsClient:
                 },
             )
         )
+        return await self._quote(prepared, oracle_quote, (_WRAPPED_SOL_MINT,))
 
     async def transfer_token(
         self,
@@ -625,14 +687,17 @@ class WalletsClient:
         amount: Amount,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare an SPL-token transfer. amount is in token base units.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transfer comes back quoted unless oracle_quote
+        is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         authority = _requester_authority(wallet, requester_authority)
-        return normalize_prepared_transaction(
+        prepared = normalize_prepared_transaction(
             await self._http.post(
                 "/transaction/transfer/spl-token",
                 {
@@ -646,6 +711,7 @@ class WalletsClient:
                 },
             )
         )
+        return await self._quote(prepared, oracle_quote, (mint,))
 
     async def jupiter_swap(
         self,
@@ -914,11 +980,14 @@ class WalletsClient:
         requester_authority: WalletAuthority | None = None,
         address_lookup_table_accounts: Sequence[str] | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare a transaction from custom instructions and optional lookup tables.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transaction comes back quoted unless
+        oracle_quote is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         authority = _requester_authority(wallet, requester_authority)
         if address_lookup_table_accounts and _participant_set_authority(authority):
@@ -926,7 +995,7 @@ class WalletsClient:
                 "ParticipantSet requester_authority does not support "
                 "address_lookup_table_accounts"
             )
-        return normalize_prepared_transaction(
+        prepared = normalize_prepared_transaction(
             await self._http.post(
                 "/transaction/prepare/custom",
                 {
@@ -941,6 +1010,7 @@ class WalletsClient:
                 },
             )
         )
+        return await self._quote(prepared, oracle_quote, ())
 
     async def get_usd_balance(
         self,
@@ -1218,11 +1288,14 @@ class WalletHandle:
         operations: Sequence[PrepareOperation],
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransactionsResult:
         """Prepare an ordered group of operations without signing or submitting.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transactions come back quoted unless
+        oracle_quote is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         return await self._wallets.prepare(
             self,
@@ -1230,6 +1303,7 @@ class WalletHandle:
             operations=operations,
             requester_authority=requester_authority,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
     async def build_transaction(
@@ -1240,11 +1314,14 @@ class WalletHandle:
         requester_authority: WalletAuthority | None = None,
         address_lookup_table_accounts: Sequence[str] | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare a transaction from custom instructions and optional lookup tables.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transaction comes back quoted unless
+        oracle_quote is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         return await self._wallets.build_transaction(
             self,
@@ -1253,6 +1330,7 @@ class WalletHandle:
             requester_authority=requester_authority,
             address_lookup_table_accounts=address_lookup_table_accounts,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
     async def get_usd_balance(
@@ -1417,6 +1495,7 @@ class WalletTransferClient:
         destination_owner: str | None = None,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         if mint:
             if destination_owner is None:
@@ -1428,6 +1507,7 @@ class WalletTransferClient:
                 amount=amount,
                 requester_authority=requester_authority,
                 network=network,
+                oracle_quote=oracle_quote,
             )
         if destination is None:
             raise ValueError("destination is required for a SOL transfer")
@@ -1437,6 +1517,7 @@ class WalletTransferClient:
             amount=amount,
             requester_authority=requester_authority,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
     async def sol(
@@ -1447,11 +1528,14 @@ class WalletTransferClient:
         amount: Amount,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare a SOL transfer. amount is lamports as an integer or decimal string.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transfer comes back quoted unless oracle_quote
+        is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         return await self._wallets.transfer_sol(
             self._wallet,
@@ -1460,6 +1544,7 @@ class WalletTransferClient:
             amount=amount,
             requester_authority=requester_authority,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
     async def token(
@@ -1471,11 +1556,14 @@ class WalletTransferClient:
         amount: Amount,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Prepare an SPL-token transfer. amount is in token base units.
 
         Network resolves from the call, handle, then client.
         Sign and submit separately; preparation does not retry automatically.
+        An oracle-limited role's transfer comes back quoted unless oracle_quote
+        is "defer".
         Invalid inputs raise ValueError; API failures raise SDK errors."""
         return await self._wallets.transfer_token(
             self._wallet,
@@ -1485,6 +1573,7 @@ class WalletTransferClient:
             amount=amount,
             requester_authority=requester_authority,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
     async def spl_token(
@@ -1496,6 +1585,7 @@ class WalletTransferClient:
         amount: Amount,
         requester_authority: WalletAuthority | None = None,
         network: Network | None = None,
+        oracle_quote: OracleQuoteMode = "auto",
     ) -> PreparedTransaction:
         """Compatibility alias for token(); amount is in token base units.
 
@@ -1509,6 +1599,7 @@ class WalletTransferClient:
             amount=amount,
             requester_authority=requester_authority,
             network=network,
+            oracle_quote=oracle_quote,
         )
 
 

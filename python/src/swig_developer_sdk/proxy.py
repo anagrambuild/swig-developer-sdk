@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import inspect
 import os
 import re
@@ -765,6 +766,9 @@ def _to_wire(value: object) -> object:
         }
     if isinstance(value, (list, tuple)):
         return [_to_wire(item) for item in value]
+    if isinstance(value, bytes):
+        # An attached oracle quote carries its instruction bytes.
+        return base64.b64encode(value).decode("ascii")
     return value
 
 
