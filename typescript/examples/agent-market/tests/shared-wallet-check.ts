@@ -538,7 +538,19 @@ test('production builders add the exact agent policy and revoke only its role on
   assert.equal(actions.canManageAuthority(), false);
   saveCommand(state, { ...grant, status: 'confirmed' });
   data = walletData([manager, { key: agent.publicKey, id: 23, actions }], 255n);
-  const removal = decode(await desk.prepare(owner.toBase58(), 1, 'revoke'));
+  const revoke = await desk.prepare(owner.toBase58(), 1, 'revoke');
+  const removal = decode(revoke);
+  assert.equal(
+    desk.paused(owner.toBase58(), 1),
+    false,
+    'Requesting revocation must not pause a still-authorized role.',
+  );
+  saveCommand(state, { ...revoke, status: 'rejected' });
+  assert.equal(
+    desk.paused(owner.toBase58(), 1),
+    false,
+    'Canceled revocations leave existing authority usable.',
+  );
   assert.equal(removal.readUInt16LE(0), 2);
   assert.equal(removal.readUInt32LE(8), 7);
   assert.equal(removal.readUInt32LE(12), 23);

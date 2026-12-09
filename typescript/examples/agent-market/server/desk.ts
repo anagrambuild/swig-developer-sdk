@@ -49,8 +49,9 @@ import {
   agentHistory,
   confirmedSlot,
 } from './commands';
-import { DemoState, type SelectedWallet } from './state';
-import { validateMarketPolicy } from './policy';
+import { DemoState, appWalletSchema, type SelectedWallet } from './state';
+import { validateMarketPolicy, validateWalletPolicy } from './policy';
+import { getCommand } from './commands';
 import { verifyEd25519 } from './security';
 
 export function allowance(
@@ -135,10 +136,164 @@ export class TradingDesk {
     readonly state: DemoState,
     readonly keys: Keypair[],
     readonly policyId = '',
+    readonly walletTemplateId = '',
   ) {
     state.db.exec(
       'CREATE TABLE IF NOT EXISTS agent_settings (owner TEXT NOT NULL, agent INTEGER NOT NULL, paused INTEGER NOT NULL, PRIMARY KEY(owner, agent))',
     );
+  }
+
+  async create(owner: string): Promise<Command> {
+    if (!this.client || !this.walletTemplateId)
+      throw new Error(
+        'Select your saved workshop wallet policy through Swig MCP and run setup.',
+      );
+    if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
+      throw new Error('This app only operates on Solana Devnet.');
+    const existing = this.state.appWallet(owner);
+    if (existing) {
+      const command = getCommand(this.state, owner, existing.creationId);
+      if (!command)
+        throw new Error('The saved wallet creation receipt is missing.');
+      if (command.status !== 'rejected') return command;
+      if (
+        await this.rpc.getAccountInfo(
+          new PublicKey(existing.config),
+          'finalized',
+        )
+      )
+        throw new Error(
+          'The original wallet exists. Recover its saved creation before continuing.',
+        );
+    }
+    if (
+      ownerCommands(this.state, owner).some((command) =>
+        ['sign', 'submit', 'confirm'].includes(command.status),
+      )
+    )
+      throw new Error(
+        'Resume the pending transaction before creating the application wallet.',
+      );
+    const template = await this.client.walletTemplates.get(
+      this.walletTemplateId,
+    );
+    const { mint } = marketAddresses(this.program);
+    validateWalletPolicy(template, mint.toBase58());
+    const authorities = [
+      {
+        roleTemplateId: template.initialRole.id,
+        authority: { ed25519: { publicKey: owner } },
+      },
+      ...template.additionalRoles.map((role, i) => {
+        const key = this.keys[i];
+        if (!key || key.publicKey.toBase58() === owner)
+          throw new Error(
+            'Each agent must have its own server key, distinct from the owner.',
+          );
+        return {
+          roleTemplateId: role.id,
+          authority: { ed25519: { publicKey: key.publicKey.toBase58() } },
+        };
+      }),
+    ];
+    if (
+      new Set(authorities.map((binding) => binding.authority.ed25519.publicKey))
+        .size !== 4
+    )
+      throw new Error('Owner and agent signing keys must be distinct.');
+    const payer = await this.client.paymaster.getBalance({
+      network: 'devnet',
+      kind: 'api',
+    });
+    if (!payer.configured || BigInt(payer.balanceLamports) === 0n)
+      throw new Error(
+        'Fund the project Devnet paymaster before creating the wallet.',
+      );
+    const created = await this.client.wallets.create({
+      network: 'devnet',
+      feePayer: payer.address,
+      policyId: template.id,
+      roleAuthorities: authorities,
+    });
+    const prepared = created.creationTransaction;
+    if (
+      !prepared ||
+      !created.templateSetup ||
+      created.transactions.length !== 1 ||
+      prepared.network !== 'devnet' ||
+      prepared.kind !== 'create-swig-wallet' ||
+      prepared.signatureRequests.length ||
+      prepared.participantSetApprovalPlan ||
+      created.templateSetup.template.id !== template.id
+    )
+      throw new Error(
+        'The saved policy returned an unsupported wallet creation plan.',
+      );
+    validateWalletPolicy(created.templateSetup.template, mint.toBase58());
+    if (
+      JSON.stringify(created.templateSetup.template) !==
+        JSON.stringify(template) ||
+      authorities.some(
+        (expected) =>
+          !created.templateSetup?.authorities.some(
+            (actual) =>
+              actual.roleTemplateId === expected.roleTemplateId &&
+              'ed25519' in actual.authority &&
+              actual.authority.ed25519.publicKey ===
+                expected.authority.ed25519.publicKey,
+          ),
+      )
+    )
+      throw new Error(
+        'The wallet policy or its authority bindings changed during preparation.',
+      );
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(prepared.transaction, 'base64'),
+    );
+    if (
+      tx.message.header.numRequiredSignatures !== 1 ||
+      tx.message.staticAccountKeys[0]?.toBase58() !== payer.address ||
+      tx.signatures.some((signature) => signature.some((byte) => byte !== 0))
+    )
+      throw new Error(
+        'Expected an unsigned, paymaster-sponsored creation transaction.',
+      );
+    const blockhash = await this.rpc.getLatestBlockhash('confirmed');
+    tx.message.recentBlockhash = blockhash.blockhash;
+    const command: Command = {
+      id: randomUUID(),
+      owner,
+      agent: 0,
+      kind: 'create',
+      wallet: created.wallet.walletAddress,
+      config: created.wallet.swigConfigAddress,
+      status: 'submit',
+      transaction: Buffer.from(tx.serialize()).toString('base64'),
+      message: 'Creating your application wallet from the saved policy.',
+      createdAt: Date.now(),
+      lastValidBlockHeight: blockhash.lastValidBlockHeight,
+    };
+    const record = appWalletSchema.parse({
+      owner,
+      wallet: command.wallet,
+      config: command.config,
+      creationId: command.id,
+      setup: created.templateSetup,
+    });
+    this.state.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!existing)
+        this.state.db
+          .prepare('DELETE FROM agent_settings WHERE owner = ?')
+          .run(owner);
+      this.state.saveAppWallet(record);
+      saveCommand(this.state, command);
+      this.state.db.exec('COMMIT');
+    } catch (error) {
+      this.state.db.exec('ROLLBACK');
+      throw error;
+    }
+    return command;
   }
 
   paused(owner: string, agent: number): boolean {
@@ -363,6 +518,10 @@ export class TradingDesk {
     });
     return {
       owner,
+      applicationWallet:
+        !!owner &&
+        !!selected &&
+        this.state.appWallet(owner)?.config === selected.config,
       slot: batch.context.slot,
       program: this.program.toBase58(),
       mint: mint.toBase58(),
@@ -383,7 +542,7 @@ export class TradingDesk {
   async prepare(
     owner: string,
     agent: number,
-    kind: Command['kind'],
+    kind: Exclude<Command['kind'], 'create'>,
   ): Promise<Command> {
     if (!this.client)
       throw new Error('Connect your project with Swig MCP before trading.');
@@ -453,10 +612,26 @@ export class TradingDesk {
     let order: Command['order'];
     const ownerApproval = kind === 'grant' || kind === 'revoke';
     if (kind === 'grant') {
+      const application = this.state.appWallet(owner);
+      const savedRole =
+        application?.config === selected.config
+          ? application.setup.template.additionalRoles[agent]
+          : undefined;
       validateMarketPolicy(
-        await this.client.roleTemplates.get(this.policyId),
+        savedRole ?? (await this.client.roleTemplates.get(this.policyId)),
         mint.toBase58(),
       );
+      if (
+        savedRole &&
+        !application?.setup.authorities.some(
+          (binding) =>
+            binding.roleTemplateId === savedRole.id &&
+            binding.authority.ed25519.publicKey === key.publicKey.toBase58(),
+        )
+      )
+        throw new Error(
+          'The saved agent key does not match the wallet policy setup.',
+        );
       const actions = Actions.set()
         .programAll()
         .tokenRecurringLimit({
@@ -481,7 +656,6 @@ export class TradingDesk {
           payer,
         },
       );
-      this.pause(owner, agent, true);
     } else if (kind === 'join' && role) {
       if (await this.rpc.getAccountInfo(portfolio))
         throw new Error('This wallet already received its practice tokens.');
@@ -650,7 +824,10 @@ export class TradingDesk {
       throw new Error('Connect your project with Swig MCP before trading.');
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
-    const selected = this.state.selectedWallet(command.owner);
+    const selected =
+      command.kind === 'create'
+        ? this.state.appWallet(command.owner)
+        : this.state.selectedWallet(command.owner);
     if (
       !selected ||
       command.config !== selected.config ||
@@ -764,10 +941,12 @@ export class TradingDesk {
         };
         saveCommand(this.state, command);
       } else if (!status && command.lastValidBlockHeight !== undefined) {
-        // The finalized chain has passed the transaction lifetime. Recheck the
-        // full signature history after that boundary before releasing the job.
-        const height = await this.rpc.getBlockHeight('finalized');
-        if (height > command.lastValidBlockHeight) {
+        // Release only after the finalized chain passes this exact blockhash's
+        // lifetime, then recheck full signature history.
+        const expired =
+          (await this.rpc.getBlockHeight('finalized')) >
+          command.lastValidBlockHeight;
+        if (expired) {
           const finalStatus = (
             await this.rpc.getSignatureStatuses([command.signature], {
               searchTransactionHistory: true,
@@ -784,6 +963,31 @@ export class TradingDesk {
           }
         }
       }
+    }
+    if (
+      command.kind === 'create' &&
+      command.status === 'confirmed' &&
+      command.config &&
+      command.wallet
+    ) {
+      // Creation establishes only the owner. Agent grants use the retained policy
+      // snapshot and are separately approved after this chain confirmation.
+      const wallet = await this.readWallet(
+        command.owner,
+        new PublicKey(command.config),
+      );
+      const root = managingRole(wallet, command.owner);
+      if (
+        !root.actions.isRoot() ||
+        (await getSwigWalletAddress(wallet)).toBase58() !== command.wallet
+      )
+        throw new Error(
+          'The confirmed application wallet does not match its owner policy.',
+        );
+      this.state.selectWallet(command.owner, {
+        config: command.config,
+        wallet: command.wallet,
+      });
     }
     return command;
   }

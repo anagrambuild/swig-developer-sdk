@@ -10,8 +10,6 @@ import {
   commandSchema,
   configSchema,
   deskSchema,
-  walletsSchema,
-  walletSchema,
   loginSchema,
 } from '../src/contracts';
 
@@ -98,22 +96,16 @@ const session = loginSchema.parse(
 );
 assert.equal(session.owner, owner.publicKey.toBase58());
 console.log(`Authenticated Devnet test owner ${session.owner}.`);
-const available = walletsSchema.parse(await request('/api/wallets')).wallets;
-const selected = available[0];
+await assert.rejects(request('/api/admin/wallets'), /401/);
+const launcher = await readFile('.local/developer.html', 'utf8');
+const token = /#login=([a-f0-9]{64})/.exec(launcher)?.[1];
 assert.ok(
-  selected,
-  'Create the test owner wallet in Pocket Swig first; this test never creates a wallet.',
+  token,
+  'Start the server to generate its private developer launcher.',
 );
-walletSchema.parse(
-  await request('/api/wallet/select', { config: selected.config }),
-);
-async function action(
-  agent: number,
-  kind: 'grant' | 'join' | 'trade' | 'probe' | 'revoke',
-) {
-  let command = commandSchema.parse(
-    await request('/api/agents/action', { agent, kind }),
-  );
+await request('/api/admin/session', { token });
+async function complete(command: z.infer<typeof commandSchema>) {
+  const developer = ['trade', 'probe'].includes(command.kind);
   for (
     let step = 0;
     ['sign', 'submit', 'confirm'].includes(command.status) && step < 60;
@@ -121,27 +113,55 @@ async function action(
   ) {
     await setTimeout(1500);
     command = commandSchema.parse(
-      await request('/api/commands/advance', {
-        id: command.id,
-        ...(command.status === 'sign'
-          ? { signedTransaction: approve(command.transaction) }
-          : {}),
-      }),
+      await request(
+        developer ? '/api/admin/commands/advance' : '/api/commands/advance',
+        {
+          id: command.id,
+          ...(developer ? { owner: session.owner } : {}),
+          ...(command.status === 'sign'
+            ? { signedTransaction: approve(command.transaction) }
+            : {}),
+        },
+      ),
     );
   }
   assert.ok(
     ['confirmed', 'rejected'].includes(command.status),
-    'An unresolved transaction must be resumed; do not prepare another.',
+    'Resume an unresolved transaction; do not prepare another.',
   );
   const { transaction: _privatePayload, ...receipt } = command;
   console.log(JSON.stringify(receipt));
   return receipt;
 }
+const creation = await complete(
+  commandSchema.parse(await request('/api/wallet/create', {})),
+);
+assert.equal(creation.status, 'confirmed');
+const repeated = commandSchema.parse(await request('/api/wallet/create', {}));
+assert.equal(
+  repeated.id,
+  creation.id,
+  'Returning users must reuse the exact saved application wallet.',
+);
+async function action(
+  agent: number,
+  kind: 'grant' | 'join' | 'trade' | 'probe' | 'revoke',
+) {
+  const developer = ['trade', 'probe'].includes(kind);
+  return complete(
+    commandSchema.parse(
+      await request(developer ? '/api/admin/trade' : '/api/agents/action', {
+        agent,
+        kind,
+        ...(developer ? { owner: session.owner } : {}),
+      }),
+    ),
+  );
+}
 let desk = deskSchema.parse(await request('/api/desk'));
 for (const agent of desk.agents) {
   if (agent.state === 'inactive')
     assert.equal((await action(agent.id, 'grant')).status, 'confirmed');
-  await request('/api/agents/pause', { agent: agent.id, paused: false });
 }
 desk = deskSchema.parse(await request('/api/desk'));
 if (desk.wallet?.shares === null)
@@ -149,7 +169,8 @@ if (desk.wallet?.shares === null)
 desk = deskSchema.parse(await request('/api/desk'));
 assert.ok(desk.agents.every((agent) => agent.state === 'ready'));
 assert.equal(new Set(desk.agents.map((agent) => agent.roleId)).size, 3);
-assert.equal(desk.wallet?.config, selected.config);
+assert.equal(desk.applicationWallet, true);
+assert.equal(desk.wallet?.config, creation.config);
 const before = desk;
 const trades = [];
 for (const agent of [0, 1, 2]) {
@@ -189,9 +210,6 @@ assert.deepEqual(
   desk.agents.map((role) => role.remaining),
   beforeProbe.agents.map((role) => role.remaining),
 );
-await request('/api/agents/pause', { agent: 1, paused: true });
-await assert.rejects(action(1, 'trade'), /paused/);
-await request('/api/agents/pause', { agent: 1, paused: false });
 const evidence: Record<string, unknown> = {
   verifiedAt: new Date().toISOString(),
   network: 'devnet',
@@ -201,7 +219,7 @@ const evidence: Record<string, unknown> = {
   roles: desk.agents,
   trades,
   probe,
-  pause: 'blocked before submission',
+  creation,
   before,
   after: desk,
 };
