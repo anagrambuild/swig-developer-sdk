@@ -27,8 +27,8 @@ const { values } = parseArgs({
 const saved = await readProjectSettings('.local');
 const selectedId =
   values['wallet-template-id'] ??
-  process.env.SWIG_WALLET_TEMPLATE_ID ??
-  saved?.walletTemplateId;
+  saved?.walletTemplateId ??
+  process.env.SWIG_WALLET_TEMPLATE_ID;
 if (!selectedId?.trim())
   throw new Error(
     'Pass your saved wallet policy: npm run setup -- --wallet-template-id <id> --app-origin http://127.0.0.1:4175',

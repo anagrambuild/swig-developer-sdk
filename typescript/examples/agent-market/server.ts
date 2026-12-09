@@ -49,13 +49,6 @@ const program = new PublicKey(
 );
 const policyId = settings.policyId;
 const walletTemplateId = settings.walletTemplateId;
-if (
-  process.env.SWIG_WALLET_TEMPLATE_ID &&
-  process.env.SWIG_WALLET_TEMPLATE_ID !== walletTemplateId
-)
-  throw new Error(
-    'SWIG_WALLET_TEMPLATE_ID differs from the saved policy. Run setup with the intended policy first.',
-  );
 const projectId = process.env.SWIG_PROJECT_ID || settings.projectId;
 const state = new DemoState(join(directory, projectId + '.sqlite'));
 const apiKey = process.env.SWIG_API_KEY;
