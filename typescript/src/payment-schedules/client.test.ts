@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test';
 import {
   SwigClient,
   SwigDeveloperSdkError,
+  paymentScheduleRoleActions,
   type CreatePaymentScheduleArgs,
 } from '../index.js';
 
@@ -10,6 +11,7 @@ const id = '11111111-1111-4111-8111-111111111111';
 const otherId = '22222222-2222-4222-8222-222222222222';
 const address = '11111111111111111111111111111111';
 const mint = 'So11111111111111111111111111111111111111112';
+const destination = 'ComputeBudget111111111111111111111111111111';
 const signature = bs58.encode(new Uint8Array(64).fill(1));
 const firstDueAt = '2027-01-31T12:00:00Z';
 const huge = 18446744073709551615n;
@@ -129,6 +131,114 @@ test('supports one-time token destination permissions', async () => {
   expect(result.requiredRoleActions).toEqual([
     { type: 'tokenDestinationLimit', mint, amount: huge, destination: address },
   ]);
+});
+
+test.each([
+  {
+    token: false,
+    recurring: false,
+    action: { type: 'solDestinationLimit', amount: huge, destination },
+  },
+  {
+    token: false,
+    recurring: true,
+    action: {
+      type: 'solRecurringDestinationLimit',
+      recurringAmount: huge,
+      window: 100n,
+      destination,
+    },
+  },
+  {
+    token: true,
+    recurring: false,
+    action: {
+      type: 'tokenDestinationLimit',
+      mint,
+      amount: huge,
+      destination,
+    },
+  },
+  {
+    token: true,
+    recurring: true,
+    action: {
+      type: 'tokenRecurringDestinationLimit',
+      mint,
+      recurringAmount: huge,
+      window: 100n,
+      destination,
+    },
+  },
+])(
+  'rebuilds the backend destination permission from a fetched schedule',
+  async ({ token, recurring, action }) => {
+    // These are the four variants in transaction-service create_schedule/role_action.rs.
+    const { client, requests } = fixture({
+      schedule: {
+        ...schedule(),
+        destinationAddress: destination,
+        terms: {
+          ...schedule().terms,
+          recipientOwner: token ? mint : destination,
+          nativeSol: token ? undefined : {},
+          token: token ? { mint } : undefined,
+          cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
+          spendingWindowSlots: recurring ? '100' : undefined,
+        },
+      },
+    });
+    const fetched = await client.paymentSchedules.get({ scheduleId: id });
+    expect(paymentScheduleRoleActions(fetched.schedule)).toEqual([action]);
+    expect(requests).toHaveLength(1);
+  },
+);
+
+test('permission rebuilding rejects invalid JavaScript values instead of widening a grant', async () => {
+  const { client } = fixture({ schedule: schedule() });
+  const { schedule: fetched } = await client.paymentSchedules.get({
+    scheduleId: id,
+  });
+  for (const amountBaseUnits of [0n, huge + 1n]) {
+    expect(() =>
+      paymentScheduleRoleActions({
+        ...fetched,
+        terms: { ...fetched.terms, amountBaseUnits },
+      }),
+    ).toThrow();
+  }
+  expect(() =>
+    paymentScheduleRoleActions({ ...fetched, destinationAddress: 'invalid' }),
+  ).toThrow();
+  expect(() =>
+    paymentScheduleRoleActions({
+      ...fetched,
+      // @ts-expect-error Recurring schedules require a positive window at runtime too.
+      terms: {
+        ...fetched.terms,
+        cadence: 'daily',
+        spendingWindowSlots: undefined,
+      },
+    }),
+  ).toThrow('Expected a positive bigint amount');
+  expect(() =>
+    paymentScheduleRoleActions({
+      ...fetched,
+      // @ts-expect-error One-time schedules must not accidentally grant recurring spending.
+      terms: {
+        ...fetched.terms,
+        cadence: 'oneTime',
+        spendingWindowSlots: 100n,
+      },
+    }),
+  ).toThrow('One-time payments do not have a spending window');
+  expect(() =>
+    paymentScheduleRoleActions({
+      ...fetched,
+      // @ts-expect-error JavaScript callers must not select an unknown asset variant.
+      terms: { ...fetched.terms, asset: { kind: 'unknown' } },
+    }),
+  ).toThrow('Unsupported schedule asset');
 });
 
 test.each([
@@ -337,6 +447,105 @@ test('history preserves signature, exact slot, and payment status', async () => 
   await expect(
     client.paymentSchedules.payments({ filters: [{ scheduleId: otherId }] }),
   ).rejects.toThrow('filters');
+});
+
+test('scopes schedule lists to one wallet and rejects another wallet in the response', async () => {
+  const { client, requests } = fixture({ schedules: [schedule()] });
+  const result = await client.paymentSchedules.list({
+    filters: [
+      { swigConfigAddress: address },
+      { status: 'pendingAuthorization' },
+    ],
+  });
+  expect(result.schedules[0]?.terms.swigConfigAddress).toBe(address);
+  expect(await requests[0]?.json()).toEqual({
+    network: 'NETWORK_DEVNET',
+    filters: [
+      { swigConfigAddress: address },
+      { status: 'SCHEDULE_STATUS_PENDING_AUTHORIZATION' },
+    ],
+  });
+  await expect(
+    client.paymentSchedules.list({ filters: [{ swigConfigAddress: mint }] }),
+  ).rejects.toThrow('Schedule list does not match requested filters');
+});
+
+test('combines wallet, schedule, and status filters for payment history', async () => {
+  const { client, requests } = fixture({ payments: [] });
+  expect(
+    await client.paymentSchedules.payments({
+      filters: [
+        { swigConfigAddress: address },
+        { scheduleId: id },
+        { status: 'paid' },
+      ],
+    }),
+  ).toEqual({ payments: [] });
+  expect(await requests[0]?.json()).toEqual({
+    network: 'NETWORK_DEVNET',
+    filters: [
+      { swigConfigAddress: address },
+      { scheduleId: id },
+      { status: 'PAYMENT_STATUS_PAID' },
+    ],
+  });
+});
+
+test('rejects invalid and duplicate wallet scopes before HTTP', async () => {
+  const { client, requests } = fixture({});
+  for (const swigConfigAddress of ['', 'invalid', `${address} `]) {
+    await expect(
+      client.paymentSchedules.list({
+        filters: [{ swigConfigAddress }],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      client.paymentSchedules.payments({
+        filters: [{ swigConfigAddress }],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      client.paymentSchedules.summary({ swigConfigAddress }),
+    ).rejects.toThrow();
+  }
+  await expect(
+    client.paymentSchedules.list({
+      filters: [{ swigConfigAddress: address }, { swigConfigAddress: mint }],
+    }),
+  ).rejects.toThrow('Invalid or duplicate schedule filter');
+  await expect(
+    client.paymentSchedules.payments({
+      filters: [{ swigConfigAddress: address }, { swigConfigAddress: mint }],
+    }),
+  ).rejects.toThrow('Invalid or duplicate payment filter');
+  await expect(
+    client.paymentSchedules.list({
+      // @ts-expect-error Each filter selects exactly one variant, including for JavaScript callers.
+      filters: [{ swigConfigAddress: address, status: 'active' }],
+    }),
+  ).rejects.toThrow('Invalid or duplicate schedule filter');
+  await expect(
+    client.paymentSchedules.payments({
+      // @ts-expect-error Each filter selects exactly one variant, including for JavaScript callers.
+      filters: [{ swigConfigAddress: address, scheduleId: id }],
+    }),
+  ).rejects.toThrow('Invalid or duplicate payment filter');
+  expect(requests).toHaveLength(0);
+});
+
+test('scopes summary to a wallet without changing the network query', async () => {
+  const { client, requests } = fixture({
+    activeSchedules: '2',
+    asOf: firstDueAt,
+  });
+  const result = await client.paymentSchedules.summary({
+    network: 'mainnet',
+    swigConfigAddress: address,
+  });
+  expect(result.activeSchedules).toBe(2n);
+  expect(requests[0]?.url).toBe(
+    `https://example.test/transaction/api/payment-schedules/summary?network=NETWORK_MAINNET&swigConfigAddress=${address}`,
+  );
 });
 
 test('summary preserves large counts and protobuf omitted zeros', async () => {
