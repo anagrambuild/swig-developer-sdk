@@ -125,5 +125,5 @@ if (process.env.SWIG_API_KEY) {
     'Connect this directory with Swig MCP app-env, then rerun the same setup command.',
   );
 console.log(
-  `Private keys stay in .local. Run npm run build, then npm start.\nUser portfolio: ${appOrigin}/\nDeveloper console: npm run admin`,
+  `Private keys stay in .local. Run npm run build, then npm start.\nUser portfolio: ${appOrigin}/\nDeveloper console: ${appOrigin}/admin`,
 );

@@ -1,4 +1,4 @@
-import { mkdir, readFile, open } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
 import { Keypair, PublicKey } from '@solana/web3.js';
@@ -11,7 +11,6 @@ import { DemoState } from './server/state';
 import { TradingDesk } from './server/desk';
 import { connectDevnet } from './server/devnet';
 import { createApp } from './server/app';
-import { DeveloperAccess } from './server/developer';
 import { loadWalletPolicy } from './server/policy';
 import { readProjectSettings } from './server/project';
 import { marketAddresses } from './server/market';
@@ -97,8 +96,7 @@ const desk = new TradingDesk(
   walletTemplateId,
   settings.roleTemplateIds,
 );
-const developer = new DeveloperAccess();
-const app = createApp(desk, developer, policyName, origin);
+const app = createApp(desk, policyName, origin);
 const server = createServer(app);
 try {
   await new Promise<void>((resolve, reject) => {
@@ -108,17 +106,8 @@ try {
       resolve();
     });
   });
-  const launcher = await open(join(directory, 'developer.html'), 'w', 0o600);
-  try {
-    await launcher.chmod(0o600);
-    await launcher.writeFile(
-      `<!doctype html><meta name="referrer" content="no-referrer"><title>Swig developer console</title><p>Private developer access for this computer.</p><a href="${origin}/admin#login=${developer.launchToken}">Open developer console</a>`,
-    );
-  } finally {
-    await launcher.close();
-  }
   console.log(
-    `Swig demo: ${origin}\nSDK configured: ${Boolean(swig)}\nDeveloper console: npm run admin`,
+    `Swig demo: ${origin}\nSDK configured: ${Boolean(swig)}\nDeveloper console: ${origin}/admin`,
   );
 } catch (error) {
   server.close();

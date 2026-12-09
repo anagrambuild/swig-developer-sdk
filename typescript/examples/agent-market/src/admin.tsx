@@ -5,16 +5,12 @@ import {
   advanceDeveloperTrade,
   fetchDeveloperDesk,
   fetchDeveloperWallets,
-  loginDeveloper,
-  logoutDeveloper,
-  RequestError,
   trade,
 } from './api';
 import { Receipts } from './portfolio';
 import { play } from './format';
 
 export function DeveloperConsole() {
-  const [authenticated, setAuthenticated] = useState(false);
   const [wallets, setWallets] = useState<
     Awaited<ReturnType<typeof fetchDeveloperWallets>>
   >([]);
@@ -31,10 +27,6 @@ export function DeveloperConsole() {
   currentOwner.current = selected;
 
   useEffect(() => {
-    const token = new URLSearchParams(window.location.hash.slice(1)).get(
-      'login',
-    );
-    if (window.location.hash) window.history.replaceState(null, '', '/admin');
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -42,7 +34,6 @@ export function DeveloperConsole() {
         const list = await fetchDeveloperWallets(controller.signal);
         if (!controller.signal.aborted) {
           setWallets(list);
-          setAuthenticated(true);
           setLostConnection(false);
           setSelected((previous) =>
             list.some((wallet) => wallet.owner === previous)
@@ -52,36 +43,18 @@ export function DeveloperConsole() {
         }
       } catch (reason) {
         if (!controller.signal.aborted) {
-          if (reason instanceof RequestError && reason.status === 401) {
-            setAuthenticated(false);
-            setDesk(null);
-          } else {
-            setLostConnection(true);
-            setError(
-              reason instanceof Error
-                ? reason.message
-                : 'Developer console unavailable.',
-            );
-          }
+          setLostConnection(true);
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : 'Developer console unavailable.',
+          );
         }
       }
       if (!controller.signal.aborted)
         timer = setTimeout(() => void tick(), 3000);
     };
-    void (async () => {
-      if (token)
-        try {
-          await loginDeveloper(token);
-        } catch (reason) {
-          if (!controller.signal.aborted)
-            setError(
-              reason instanceof Error
-                ? reason.message
-                : 'Developer sign-in failed.',
-            );
-        }
-      if (!controller.signal.aborted) await tick();
-    })();
+    void tick();
     return () => {
       controller.abort();
       clearTimeout(timer);
@@ -90,7 +63,7 @@ export function DeveloperConsole() {
 
   useEffect(() => {
     setDesk(null);
-    if (!selected || !authenticated) return;
+    if (!selected) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -118,7 +91,7 @@ export function DeveloperConsole() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [selected, authenticated, reload]);
+  }, [selected, reload]);
 
   async function finish(command: Command): Promise<void> {
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -178,45 +151,66 @@ export function DeveloperConsole() {
   const active =
     desk?.agents.filter((item) => item.roleId !== null).length ?? 0;
 
+  const roleStatusLabel = role?.paused
+    ? 'Stopped'
+    : role?.state === 'unfunded'
+      ? 'Claim PLAY'
+      : role?.state === 'ready'
+        ? 'Active'
+        : role?.state === 'revoked'
+          ? 'Revoked'
+          : 'Awaiting approval';
+
+  const roleStatusClass =
+    role?.state === 'ready' && !role.paused
+      ? 'status-pill ready'
+      : role?.state === 'revoked'
+        ? 'status-pill revoked'
+        : 'status-pill';
+
   return (
     <div>
       <header className="topbar">
-        <a className="wordmark" href="/admin">
-          swig <span>/ practice · admin</span>
-        </a>
+        <div className="topbar-brand">
+          <a className="wordmark" href="/">
+            swig <span>/ workshop</span>
+          </a>
+          <nav className="mode-nav" aria-label="Workspace views">
+            <a href="/">Owner</a>
+            <a href="/admin" aria-current="page">
+              Admin
+            </a>
+          </nav>
+        </div>
         <div className="account">
-          <span className="network-dot" />
-          Devnet
-          {authenticated && (
-            <button
-              className="text-button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  await logoutDeveloper();
-                  setAuthenticated(false);
-                  setDesk(null);
-                  setSelected('');
-                  setNotice('');
-                })
-              }
-            >
-              Sign out
-            </button>
-          )}
+          <a
+            className="text-button"
+            href="https://dashboard.onswig.com/mcp/market"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Toybox market ↗
+          </a>
+          <span className="network-pill">
+            <span className="network-dot" aria-hidden="true" />
+            Devnet
+          </span>
         </div>
       </header>
+
       <main className="admin-page">
         <div className="page-heading">
-          <span className="eyebrow">DEVELOPER CONSOLE</span>
-          <h1>A trade. A change.</h1>
+          <span className="eyebrow">ADMIN CONSOLE</span>
+          <h1>Run agent trades</h1>
           <p>
-            Act on your user’s behalf, inside the permissions they approved.
+            Pick an authorized wallet and an agent. Each click runs one trade in
+            the shared Devnet market.
           </p>
         </div>
+
         {error && (
           <div className="banner error" role="alert">
-            {error}
+            <span>{error}</span>
             {lostConnection && (
               <button
                 className="text-button"
@@ -230,214 +224,219 @@ export function DeveloperConsole() {
             )}
           </div>
         )}
-        {!authenticated ? (
-          <section className="surface welcome admin-login">
-            <h2>Developer access</h2>
-            <p>
-              Open the private developer launcher on this computer to manage
-              your app’s trades.
+
+        <section className="surface wallet-picker">
+          <label htmlFor="wallet">Authorized app wallet</label>
+          <select
+            id="wallet"
+            disabled={busy || !wallets.length}
+            value={selected}
+            onChange={(event) => {
+              setSelected(event.target.value);
+              setNotice('');
+              setError('');
+            }}
+          >
+            <option value="" disabled>
+              {wallets.length ? 'Select a wallet' : 'No authorized wallets yet'}
+            </option>
+            {wallets.map((wallet) => (
+              <option key={wallet.owner} value={wallet.owner}>
+                {wallet.wallet.slice(0, 8)}…{wallet.wallet.slice(-6)} · owner{' '}
+                {wallet.owner.slice(0, 4)}…{wallet.owner.slice(-4)}
+              </option>
+            ))}
+          </select>
+
+          {desk && (
+            <p className="wallet-summary">
+              <strong>{play(BigInt(desk.wallet?.cash ?? '0'))} PLAY</strong>
+              <span>{active} of 3 agents approved</span>
+              <a href="/">Manage permissions →</a>
             </p>
-            <code className="launch-command">npm run admin</code>
-            <p className="small muted">
-              Run it from the app directory while the server is running. User
-              sign-in does not grant developer access.
+          )}
+
+          {!wallets.length && (
+            <p className="empty-copy">
+              Connect Phantom in the Owner view to open your wallet and approve
+              agents first.{' '}
+              <a href="/" className="text-button">
+                Open Owner view →
+              </a>
             </p>
-          </section>
-        ) : (
+          )}
+        </section>
+
+        {desk && (
           <>
-            <section className="surface wallet-picker">
-              <label htmlFor="wallet">Authorized app wallet</label>
-              <select
-                id="wallet"
-                disabled={busy || !wallets.length}
-                value={selected}
-                onChange={(event) => {
-                  setSelected(event.target.value);
-                  setNotice('');
-                  setError('');
-                }}
+            <section className="surface execution">
+              <div className="section-heading">
+                <h2>Choose an agent</h2>
+                <span>Manual · 1 click = 1 trade</span>
+              </div>
+
+              <div
+                className="agent-picker"
+                role="group"
+                aria-label="Trading agent"
               >
-                <option value="" disabled>
-                  {wallets.length
-                    ? 'Select a wallet'
-                    : 'Waiting for your first user'}
-                </option>
-                {wallets.map((wallet) => (
-                  <option key={wallet.owner} value={wallet.owner}>
-                    {wallet.wallet.slice(0, 8)}…{wallet.wallet.slice(-6)} ·
-                    owner {wallet.owner.slice(0, 4)}…{wallet.owner.slice(-4)}
-                  </option>
-                ))}
-              </select>
-              {desk && (
-                <p className="wallet-summary">
-                  <strong>{play(BigInt(desk.wallet?.cash ?? '0'))} PLAY</strong>
-                  <span>{active}/3 roles active</span>
-                  <a href="/" target="_blank" rel="noreferrer">
-                    Open user view ↗
-                  </a>
+                {agents.map((item) => {
+                  const itemRole = desk.agents.find((r) => r.id === item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={
+                        agent === item.id
+                          ? 'agent-choice selected'
+                          : 'agent-choice'
+                      }
+                      aria-pressed={agent === item.id}
+                      disabled={busy}
+                      onClick={() => {
+                        setAgent(item.id);
+                        setNotice('');
+                      }}
+                    >
+                      <div className="agent-choice-head">
+                        <strong>{item.name}</strong>
+                        {itemRole?.state === 'revoked' && (
+                          <span className="agent-flag">Revoked</span>
+                        )}
+                        {itemRole?.paused && itemRole.state !== 'revoked' && (
+                          <span className="agent-flag">Stopped</span>
+                        )}
+                      </div>
+                      <span>{item.strategy}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="execution-meta">
+                <span>
+                  {role?.roleId === null
+                    ? 'No active role'
+                    : `Role #${role?.roleId}`}
+                </span>
+                {role?.publicKey && (
+                  <code>
+                    {role.publicKey.slice(0, 6)}…{role.publicKey.slice(-5)}
+                  </code>
+                )}
+                <span className={roleStatusClass}>{roleStatusLabel}</span>
+              </div>
+
+              <div className="budget">
+                <div className="budget-header">
+                  <span>Remaining allowance</span>
+                  <strong>
+                    {role?.remaining === null || role?.remaining === undefined
+                      ? '—'
+                      : play(BigInt(role.remaining))}{' '}
+                    <small>/ 250 PLAY</small>
+                  </strong>
+                </div>
+                <progress
+                  value={role?.remaining ? Number(BigInt(role.remaining)) : 0}
+                  max={250_000_000}
+                  aria-label="Selected agent remaining allowance"
+                />
+              </div>
+
+              <div className="trade-actions">
+                <button
+                  type="button"
+                  className="primary trade-button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void run(async () => {
+                      await finish(await trade(selected, agent, 'trade'));
+                    })
+                  }
+                >
+                  {busy ? 'Trading…' : 'Trade once'}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={disabled}
+                  onClick={() =>
+                    void run(async () => {
+                      await finish(await trade(selected, agent, 'probe'));
+                    })
+                  }
+                >
+                  Test &gt;250 limit
+                </button>
+              </div>
+
+              <p className="small muted">
+                Signed by this agent’s backend key with no Phantom prompt. Swig
+                enforces the 250 PLAY limit on-chain—use Test &gt;250 limit to
+                watch an oversized order fail.
+              </p>
+
+              {role?.state === 'revoked' && (
+                <p className="banner warning">
+                  Revoked by the wallet owner on-chain. This agent can no longer
+                  trade.
                 </p>
               )}
-              {!wallets.length && (
-                <p className="small muted">
-                  Create a wallet and approve the agents in the user app first.{' '}
-                  <a href="/" target="_blank" rel="noreferrer">
-                    Open user view ↗
-                  </a>
+
+              {role?.paused && (
+                <p className="banner error">
+                  Trading stopped after an unexpected limit-check result.
                 </p>
+              )}
+
+              {notice && (
+                <div className="banner" role="status" aria-live="polite">
+                  {notice}
+                </div>
+              )}
+
+              {pending && (
+                <div className="banner warning" role="status">
+                  <span>{pending.message}</span>
+                  {pending.kind === 'trade' || pending.kind === 'probe' ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await finish(
+                            await advanceDeveloperTrade(selected, pending.id),
+                          );
+                        })
+                      }
+                    >
+                      Resume saved trade
+                    </button>
+                  ) : (
+                    <span className="small muted">
+                      Finish this owner action in the{' '}
+                      <a href="/" className="text-button">
+                        Owner view →
+                      </a>
+                    </span>
+                  )}
+                </div>
               )}
             </section>
-            {desk && (
-              <>
-                <section className="surface execution">
-                  <div className="section-heading">
-                    <h2>Choose an agent</h2>
-                    <span>One click. One trade.</span>
-                  </div>
-                  <div
-                    className="agent-picker"
-                    role="group"
-                    aria-label="Trading agent"
-                  >
-                    {agents.map((item) => (
-                      <button
-                        key={item.id}
-                        className={
-                          agent === item.id
-                            ? 'agent-choice selected'
-                            : 'agent-choice'
-                        }
-                        aria-pressed={agent === item.id}
-                        disabled={busy}
-                        onClick={() => {
-                          setAgent(item.id);
-                          setNotice('');
-                        }}
-                      >
-                        <strong>{item.name}</strong>
-                        <span>{item.strategy}</span>
-                        {desk.agents.find((role) => role.id === item.id)
-                          ?.state === 'revoked' && (
-                          <span className="muted">Revoked</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="execution-meta">
-                    <span>
-                      {role?.roleId === null
-                        ? 'No active role'
-                        : `Role #${role?.roleId}`}
-                    </span>
-                    <code>
-                      {role?.publicKey.slice(0, 6)}…{role?.publicKey.slice(-5)}
-                    </code>
-                    <span className="status-tag">
-                      {role?.state === 'ready'
-                        ? 'Active'
-                        : role?.state === 'revoked'
-                          ? 'Revoked'
-                          : 'Awaiting user setup'}
-                    </span>
-                  </div>
-                  <div className="budget">
-                    <span>Remaining allowance</span>
-                    <strong>
-                      {role?.remaining ? play(BigInt(role.remaining)) : '0.00'}{' '}
-                      <small>/ 250 PLAY</small>
-                    </strong>
-                    <progress
-                      value={
-                        role?.remaining ? Number(BigInt(role.remaining)) : 0
-                      }
-                      max={250_000_000}
-                      aria-label="Selected agent remaining allowance"
-                    />
-                  </div>
-                  <div className="trade-actions">
-                    <button
-                      className="primary trade-button"
-                      disabled={disabled}
-                      onClick={() =>
-                        void run(async () => {
-                          await finish(await trade(selected, agent, 'trade'));
-                        })
-                      }
-                    >
-                      {busy ? 'Processing…' : 'Trade'}
-                    </button>
-                    <button
-                      className="secondary"
-                      disabled={disabled}
-                      onClick={() =>
-                        void run(async () => {
-                          await finish(await trade(selected, agent, 'probe'));
-                        })
-                      }
-                    >
-                      Test limit &gt;250
-                    </button>
-                  </div>
-                  <p className="small muted">
-                    The backend chooses the order and signs with this agent’s
-                    key. Swig enforces the allowance. No user signature is
-                    needed for an approved trade.
-                  </p>
-                  {role?.state === 'revoked' && (
-                    <p className="banner">
-                      Revoked by the user on-chain. This agent cannot trade.
-                    </p>
-                  )}
-                  {role?.paused && (
-                    <p className="banner error">
-                      This agent is stopped for policy review.
-                    </p>
-                  )}
-                  {notice && (
-                    <div className="banner" role="status">
-                      {notice}
-                    </div>
-                  )}
-                  {pending && (
-                    <div className="banner">
-                      <span>{pending.message}</span>
-                      {pending.kind === 'trade' || pending.kind === 'probe' ? (
-                        <button
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() =>
-                            void run(async () => {
-                              await finish(
-                                await advanceDeveloperTrade(
-                                  selected,
-                                  pending.id,
-                                ),
-                              );
-                            })
-                          }
-                        >
-                          Resume saved trade
-                        </button>
-                      ) : (
-                        <span className="small muted">
-                          Finish this owner action in the user app.
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </section>
-                <Receipts
-                  activity={desk.activity.filter(
-                    (item) => item.kind === 'trade' || item.kind === 'probe',
-                  )}
-                />
-              </>
-            )}
+
+            <Receipts
+              activity={desk.activity.filter(
+                (item) => item.kind === 'trade' || item.kind === 'probe',
+              )}
+            />
           </>
         )}
+
         <footer>
-          Devnet practice · The user owns the wallet. The developer holds a
-          scoped role.
+          Devnet simulation · The owner holds the wallet; each agent holds a
+          scoped Swig role.
         </footer>
       </main>
     </div>

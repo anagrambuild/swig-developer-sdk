@@ -3,10 +3,8 @@ import { delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [command, ...args] = process.argv.slice(2);
-if (!['setup', 'build', 'start', 'admin'].includes(command))
-  throw new Error(
-    'Use npm run setup, npm run build, npm start, or npm run admin.',
-  );
+if (!['setup', 'build', 'start'].includes(command))
+  throw new Error('Use npm run setup, npm run build, or npm start.');
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('Run this command through npm.');
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -59,7 +57,7 @@ if (command === 'setup') {
     '--import',
     'tsx',
     '--env-file-if-exists=.env.local',
-    command === 'start' ? 'server.ts' : 'scripts/open-admin.ts',
+    'server.ts',
     ...args,
   ]);
 }

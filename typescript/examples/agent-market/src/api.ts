@@ -175,28 +175,6 @@ export async function createAppWallet(owner: string): Promise<Command> {
   return commandSchema.parse(await response.json());
 }
 
-export async function loginDeveloper(token: string): Promise<void> {
-  const response = await fetch('/api/admin/session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  await requireSuccess(response);
-  z.object({ ok: z.literal(true) }).parse(await response.json());
-}
-
-export async function logoutDeveloper(): Promise<void> {
-  const response = await fetch('/api/admin/logout', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-    signal: AbortSignal.timeout(30_000),
-  });
-  await requireSuccess(response);
-  z.object({ ok: z.literal(true) }).parse(await response.json());
-}
-
 export async function fetchDeveloperWallets(signal?: AbortSignal) {
   const response = await fetch('/api/admin/wallets', {
     signal: signal

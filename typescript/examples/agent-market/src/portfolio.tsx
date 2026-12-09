@@ -18,7 +18,9 @@ export function Portfolio({ desk }: { desk: Desk }) {
       <section className="portfolio-hero" aria-label="Portfolio summary">
         <div className="hero-caption">
           <span className="eyebrow">YOUR PORTFOLIO</span>
-          <span className="simulation-tag">Fictional shares · Real Swig</span>
+          <span className="simulation-tag">
+            Devnet simulation · No real value
+          </span>
         </div>
         <div className="hero-values">
           <div>
@@ -55,12 +57,21 @@ export function Portfolio({ desk }: { desk: Desk }) {
             ↗
           </a>
         )}
+        <a href="/admin" className="text-button portfolio-admin">
+          Open Admin to trade →
+        </a>
       </section>
       <section className="surface holdings" aria-labelledby="holdings-title">
         <div className="section-heading">
-          <h2 id="holdings-title">Holdings & market</h2>
-          <span>10 fictional shares</span>
+          <h2 id="holdings-title">Positions</h2>
+          <span>Shared Devnet prices</span>
         </div>
+        {initialized &&
+          desk.wallet?.shares?.every((quantity) => BigInt(quantity) === 0n) && (
+            <p className="empty-copy">
+              No shares held yet. Open Admin to run your first agent trade.
+            </p>
+          )}
         <table>
           <thead>
             <tr>

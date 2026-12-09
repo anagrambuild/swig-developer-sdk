@@ -128,7 +128,7 @@ function UserPortfolio() {
       throw new Error('Sign-in account mismatch.');
     owner.current = publicKey;
     await refresh();
-    setNotice('Connected. Your application wallet stays under your control.');
+    setNotice('Phantom connected.');
     return publicKey;
   }
 
@@ -202,6 +202,9 @@ function UserPortfolio() {
   async function activate(): Promise<void> {
     const account = await signIn();
     if (!(await refresh()).applicationWallet) {
+      setNotice(
+        'Creating your app wallet. The project paymaster covers the fees.',
+      );
       const creation = await finishCommand(
         await createAppWallet(account),
         account,
@@ -231,7 +234,7 @@ function UserPortfolio() {
         'No approved agent remains to claim practice PLAY. Your wallet stays under your control.',
       );
     setNotice(
-      'Ready. Your agents share one portfolio, with a separate 250 PLAY allowance each.',
+      'Your wallet is ready. Open Admin to run your first agent trade.',
     );
   }
 
@@ -242,15 +245,42 @@ function UserPortfolio() {
     !desk?.applicationWallet ||
     !desk.wallet?.shares ||
     desk.agents.some((agent) => agent.state === 'inactive');
+  const walletCreated = !!desk?.applicationWallet;
+  const agentsApproved =
+    walletCreated && !desk?.agents.some((role) => role.state === 'inactive');
+  const approvedCount =
+    desk?.agents.filter((role) => role.roleId !== null).length ?? 0;
+  const playClaimed = !!desk?.wallet?.shares;
+  const step1 = walletCreated ? 'done' : 'active';
+  const step2 = !walletCreated ? 'pending' : agentsApproved ? 'done' : 'active';
+  const step3 = playClaimed ? 'done' : agentsApproved ? 'active' : 'pending';
   return (
     <div>
       <header className="topbar">
-        <a className="wordmark" href="/">
-          swig <span>/ practice</span>
-        </a>
+        <div className="topbar-brand">
+          <a className="wordmark" href="/">
+            swig <span>/ workshop</span>
+          </a>
+          <nav className="mode-nav" aria-label="Workspace views">
+            <a href="/" aria-current="page">
+              Owner
+            </a>
+            <a href="/admin">Admin</a>
+          </nav>
+        </div>
         <div className="account">
-          <span className="network-dot" />
-          Devnet
+          <a
+            className="text-button"
+            href="https://dashboard.onswig.com/mcp/market"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Toybox market ↗
+          </a>
+          <span className="network-pill">
+            <span className="network-dot" aria-hidden="true" />
+            Devnet
+          </span>
           {desk?.owner && (
             <button
               className="text-button"
@@ -301,30 +331,24 @@ function UserPortfolio() {
         )}
         {!desk?.owner ? (
           <section className="surface welcome">
-            <span className="eyebrow">YOUR WALLET. YOUR PERMISSIONS.</span>
+            <span className="eyebrow">SWIG WORKSHOP · DEVNET</span>
             <h1>
-              A little help.
-              <br />
-              <span>Your money stays yours.</span>
+              Your wallet. <span>Agents with a limit.</span>
             </h1>
             <p>
-              Try a practice portfolio powered by three trading agents. You
-              decide what they can spend, and you can revoke access anytime.
+              Connect Phantom to open your Swig app wallet automatically,
+              approve the three trading agents on-chain, and claim 1,000 PLAY.
             </p>
             <button
               className="primary"
               disabled={busy || !config?.configured}
-              onClick={() =>
-                void run(async () => {
-                  await signIn();
-                })
-              }
+              onClick={() => void run(activate)}
             >
-              {busy ? 'Connecting…' : 'Connect Phantom ↗'}
+              {busy ? 'Setting up your wallet…' : 'Connect Phantom ↗'}
             </button>
             <p className="small muted">
-              Use Phantom’s Testnet Mode with Solana set to Devnet. PLAY and all
-              ten shares are fictional.
+              Your project paymaster covers the fees. Use Phantom on Devnet.
+              Returning wallets reconnect to their existing portfolio.
             </p>
             {config && !config.configured && (
               <p className="negative">
@@ -336,43 +360,88 @@ function UserPortfolio() {
         ) : (
           <>
             {needsSetup && (
-              <section className="surface setup">
-                <span className="eyebrow">
-                  {desk.applicationWallet
-                    ? 'FINISH SETUP'
-                    : 'ONE WALLET. THREE SCOPED AGENTS.'}
-                </span>
-                <h2>
-                  {desk.applicationWallet
-                    ? 'Approve your agents'
-                    : 'Create your app wallet'}
-                </h2>
-                <p>
-                  Your saved policy gives Scout, Sage and Spark up to{' '}
-                  <strong>250 PLAY each per 216,000 slots</strong> (roughly a
-                  day). You keep full control.
+              <section className="surface setup" aria-live="polite">
+                <span className="eyebrow">WALLET SETUP</span>
+                <h2>Preparing your workshop wallet</h2>
+                <p className="muted">
+                  Your app wallet opens automatically on Devnet. Phantom will
+                  ask you to approve the trading agents.
                 </p>
-                <p className="small muted">
-                  Any-program access within the PLAY limit. No SOL spending or
-                  authority management. One shared allocation of 1,000 practice
-                  PLAY.
-                </p>
-                <div className="setup-footer">
-                  <span>
-                    Policy <strong>{config?.policyName}</strong>
-                  </span>
-                  <button
-                    className="primary"
-                    disabled={busy || !!pending}
-                    onClick={() => void run(activate)}
-                  >
-                    {busy
-                      ? 'Waiting for confirmation…'
-                      : desk.applicationWallet
-                        ? 'Continue setup'
-                        : 'Create app wallet'}
-                  </button>
-                </div>
+                <ol className="setup-steps">
+                  <li className={`setup-step ${step1}`}>
+                    <span className="step-marker" aria-hidden="true">
+                      {walletCreated ? '✓' : '1'}
+                    </span>
+                    <div>
+                      <strong>Create Swig app wallet</strong>
+                      <p>
+                        {walletCreated
+                          ? 'Wallet confirmed. Creation fees paid by your project.'
+                          : busy
+                            ? 'Creating, sponsoring, and confirming your wallet on Devnet…'
+                            : 'Your project paymaster covers wallet creation.'}
+                      </p>
+                    </div>
+                    <span className="step-tag">
+                      {walletCreated
+                        ? 'Done'
+                        : busy
+                          ? 'Automatic'
+                          : 'Ready to resume'}
+                    </span>
+                  </li>
+                  <li className={`setup-step ${step2}`}>
+                    <span className="step-marker" aria-hidden="true">
+                      {agentsApproved ? '✓' : '2'}
+                    </span>
+                    <div>
+                      <strong>Approve trading agents</strong>
+                      <p>
+                        {agentsApproved
+                          ? `${approvedCount} of 3 agents approved. Revoked agents stay revoked.`
+                          : `Approve Scout, Sage and Spark in Phantom. Each gets 250 PLAY per 216,000 slots and no SOL access. ${approvedCount} of 3 approved.`}
+                      </p>
+                    </div>
+                    <span className="step-tag">
+                      {agentsApproved
+                        ? 'Done'
+                        : step2 === 'active' && busy
+                          ? 'Check Phantom'
+                          : 'Next'}
+                    </span>
+                  </li>
+                  <li className={`setup-step ${step3}`}>
+                    <span className="step-marker" aria-hidden="true">
+                      {playClaimed ? '✓' : '3'}
+                    </span>
+                    <div>
+                      <strong>Claim 1,000 PLAY</strong>
+                      <p>
+                        {playClaimed
+                          ? 'Practice funds claimed for this wallet.'
+                          : 'Practice funds with no real value, claimed once per wallet.'}
+                      </p>
+                    </div>
+                    <span className="step-tag">
+                      {playClaimed
+                        ? 'Done'
+                        : step3 === 'active' && busy
+                          ? 'In progress'
+                          : 'Final step'}
+                    </span>
+                  </li>
+                </ol>
+                {!busy && !pending && (
+                  <div className="setup-footer">
+                    <span>Continue from your last completed step.</span>
+                    <button
+                      className="primary"
+                      onClick={() => void run(activate)}
+                    >
+                      Resume setup
+                    </button>
+                  </div>
+                )}
               </section>
             )}
             {pending && (
@@ -425,7 +494,7 @@ function UserPortfolio() {
               <section className="surface permissions">
                 <div className="section-heading">
                   <h2>Agent permissions</h2>
-                  <span>You’re in control</span>
+                  <span>250 PLAY / 216k slots · No SOL</span>
                 </div>
                 <p className="small muted">
                   250 PLAY per agent / 216,000 slots · approximately 24 hours,
@@ -477,17 +546,15 @@ function UserPortfolio() {
                   </div>
                 ))}
                 <p className="small muted permission-note">
-                  Agents can call any program within their PLAY allowance. They
-                  cannot spend your SOL or manage wallet access.
+                  You own this wallet. Revoking an agent updates Swig on-chain
+                  and stops its future trades after confirmation.
                 </p>
               </section>
             )}
             <Receipts activity={desk.activity} />
           </>
         )}
-        <footer>
-          Devnet practice · Fictional PLAY and shares · Powered by Swig
-        </footer>
+        <footer>Devnet simulation · PLAY and shares have no real value.</footer>
       </main>
     </div>
   );

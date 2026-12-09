@@ -9,13 +9,11 @@ import express, {
 import { join } from 'node:path';
 import { z } from 'zod';
 import { type TradingDesk } from './desk';
-import { type DeveloperAccess } from './developer';
 import { getCommand, saveCommand } from './commands';
 import { appOriginSchema, defaultAppOrigin } from './project';
 
 export function createApp(
   desk: TradingDesk,
-  developer: DeveloperAccess,
   policyName: string,
   appOrigin = defaultAppOrigin,
 ) {
@@ -58,15 +56,6 @@ export function createApp(
         'The signed-in account changed. Reconnect Phantom before continuing.',
       );
     return owner;
-  }
-
-  function requireDeveloper(request: Request): void {
-    if (!developer.authenticated(cookie(request, 'swig_developer')))
-      throw new AppError(
-        401,
-        'DEVELOPER_LOGIN_REQUIRED',
-        'Open the private developer launcher on this computer.',
-      );
   }
 
   app.use((req, res, next) => {
@@ -168,32 +157,6 @@ export function createApp(
     } finally {
       desk.busy.delete(owner);
     }
-  });
-
-  app.post('/api/admin/session', (req, res) => {
-    const { token } = z
-      .object({ token: z.string().length(64) })
-      .strict()
-      .parse(req.body);
-    const session = developer.login(token);
-    res.cookie('swig_developer', session, {
-      httpOnly: true,
-      sameSite: 'strict',
-      maxAge: 3_600_000,
-      path: '/api/admin',
-    });
-    res.json({ ok: true });
-  });
-
-  app.post('/api/admin/logout', (req, res) => {
-    developer.logout(cookie(req, 'swig_developer'));
-    res.clearCookie('swig_developer', { path: '/api/admin' });
-    res.json({ ok: true });
-  });
-
-  app.use('/api/admin', (req, _res, next) => {
-    requireDeveloper(req);
-    next();
   });
 
   app.get('/api/admin/wallets', (_req, res) => {
