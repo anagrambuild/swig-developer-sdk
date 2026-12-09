@@ -12,13 +12,12 @@ import { TradingDesk } from './server/desk';
 import { connectDevnet } from './server/devnet';
 import { createApp } from './server/app';
 import { DeveloperAccess } from './server/developer';
-import { validateWalletPolicy } from './server/policy';
+import { loadWalletPolicy } from './server/policy';
+import { readProjectSettings } from './server/project';
 import { marketAddresses } from './server/market';
 import { DEVNET_GENESIS } from './server/market';
 import { agents } from './src/assets';
-import deployment from './deployment.json';
 
-const origin = 'http://127.0.0.1:4175';
 const directory = join(process.cwd(), '.local');
 await mkdir(directory, { recursive: true, mode: 0o700 });
 process.umask(0o077);
@@ -38,31 +37,18 @@ const keys = await Promise.all(
     ),
   ),
 );
-let settings = {
-  projectId: 'unconnected',
-  policyId: '',
-  walletTemplateId: '',
-  programId: deployment.programId,
-};
-try {
-  settings = z
-    .object({
-      projectId: z.string(),
-      policyId: z.string(),
-      walletTemplateId: z.string().default(''),
-      programId: z.string(),
-    })
-    .parse(JSON.parse(await readFile(join(directory, 'project.json'), 'utf8')));
-} catch (error) {
-  if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
-    throw error;
-}
+const settings = await readProjectSettings(directory);
+if (!settings)
+  throw new Error(
+    'Run npm run setup with your saved policy before starting the app.',
+  );
+const origin = settings.appOrigin;
+const address = new URL(origin);
 const program = new PublicKey(
   process.env.MARKET_PROGRAM_ID || settings.programId,
 );
 const policyId = settings.policyId;
-const walletTemplateId =
-  process.env.SWIG_WALLET_TEMPLATE_ID || settings.walletTemplateId;
+const walletTemplateId = settings.walletTemplateId;
 const projectId = process.env.SWIG_PROJECT_ID || settings.projectId;
 const state = new DemoState(join(directory, projectId + '.sqlite'));
 const apiKey = process.env.SWIG_API_KEY;
@@ -93,8 +79,12 @@ if ((await connection.getGenesisHash()) !== DEVNET_GENESIS)
   throw new Error('Use a Solana Devnet RPC for this app.');
 let policyName = '';
 if (swig && walletTemplateId) {
-  const policy = await swig.walletTemplates.get(walletTemplateId);
-  validateWalletPolicy(policy, marketAddresses(program).mint.toBase58());
+  const policy = await loadWalletPolicy(
+    swig,
+    walletTemplateId,
+    marketAddresses(program).mint.toBase58(),
+    settings.roleTemplateIds,
+  );
   policyName = policy.name;
 }
 const desk = new TradingDesk(
@@ -105,14 +95,15 @@ const desk = new TradingDesk(
   keys,
   policyId,
   walletTemplateId,
+  settings.roleTemplateIds,
 );
 const developer = new DeveloperAccess();
-const app = createApp(desk, developer, policyName);
+const app = createApp(desk, developer, policyName, origin);
 const server = createServer(app);
 try {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(4175, '127.0.0.1', () => {
+    server.listen(Number(address.port || 80), address.hostname, () => {
       server.off('error', reject);
       resolve();
     });

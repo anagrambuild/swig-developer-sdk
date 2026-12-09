@@ -11,16 +11,19 @@ import { z } from 'zod';
 import { type TradingDesk } from './desk';
 import { type DeveloperAccess } from './developer';
 import { getCommand, saveCommand } from './commands';
+import { appOriginSchema, defaultAppOrigin } from './project';
 
 export function createApp(
   desk: TradingDesk,
   developer: DeveloperAccess,
   policyName: string,
+  appOrigin = defaultAppOrigin,
 ) {
   const app = express();
   app.disable('x-powered-by');
   const state = desk.state;
-  const origin = 'http://127.0.0.1:4175';
+  const origin = appOriginSchema.parse(appOrigin);
+  const host = new URL(origin).host;
   class AppError extends Error {
     constructor(
       readonly status: number,
@@ -67,8 +70,8 @@ export function createApp(
   }
 
   app.use((req, res, next) => {
-    if (req.headers.host !== '127.0.0.1:4175') {
-      res.status(403).end('Open http://127.0.0.1:4175');
+    if (req.headers.host !== host) {
+      res.status(403).end(`Open ${origin}`);
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -306,16 +309,6 @@ export function createApp(
   app.get('/api/desk', async (req, res) => {
     const owner = state.sessionOwner(cookie(req, 'swig_session'));
     res.json(await desk.snapshot(owner));
-  });
-
-  app.post('/api/agents/pause', (req, res) => {
-    const owner = sessionOwner(req);
-    const body = z
-      .object({ agent: z.number().int().min(0).max(2), paused: z.boolean() })
-      .strict()
-      .parse(req.body);
-    desk.pause(owner, body.agent, body.paused);
-    res.json({ ok: true });
   });
 
   app.post('/api/agents/action', async (req, res) => {
