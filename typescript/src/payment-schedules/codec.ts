@@ -1,4 +1,4 @@
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey, SystemProgram } from '@solana/web3.js';
 import bs58 from 'bs58';
 import type { Network } from '../types/common.js';
 import type { AddRoleAction } from '../types/wallet-actions.js';
@@ -327,8 +327,27 @@ export function validateRequiredActions(
   result: PaymentSchedule,
 ): AddRoleAction[] {
   const actions = validateArray(value);
-  if (actions.length !== 1)
-    throw new Error('Expected exactly one destination permission');
+  if (actions.length !== 2)
+    throw new Error(
+      'Expected a destination limit and transfer program permission',
+    );
+  const programAction = validateObject(actions[1]);
+  if (Object.keys(programAction).length !== 1)
+    throw new Error('Unexpected role permissions');
+  const programId = validateAddress(
+    validateObject(programAction.program).programId,
+  );
+  const expectedActions = paymentScheduleRoleActions(result);
+  const expectedProgram = expectedActions[1];
+  if (
+    expectedProgram?.type !== 'program' ||
+    programId !== expectedProgram.programId
+  )
+    throw new Error(
+      result.terms.asset.kind === 'token'
+        ? 'Transfer program does not match the token destination'
+        : 'Unexpected transfer program',
+    );
   const action = validateObject(actions[0]);
   const { asset, amountBaseUnits, spendingWindowSlots } = result.terms;
   const name =
@@ -355,16 +374,22 @@ export function validateRequiredActions(
   ) {
     throw new Error('Role permission does not match the schedule');
   }
-  return paymentScheduleRoleActions(result);
+  return expectedActions;
 }
 
-/** Rebuild the exact destination permission for a schedule fetched after a reload. */
+/** Rebuild the exact destination limit and transfer permission for a saved schedule. */
 export function paymentScheduleRoleActions(
   schedule: PaymentSchedule,
 ): AddRoleAction[] {
-  const { asset, amountBaseUnits, cadence, spendingWindowSlots } =
-    schedule.terms;
+  const {
+    asset,
+    amountBaseUnits,
+    cadence,
+    spendingWindowSlots,
+    recipientOwner,
+  } = schedule.terms;
   const destination = validateAddress(schedule.destinationAddress);
+  const recipient = validateAddress(recipientOwner);
   amount(amountBaseUnits);
   wireCadence(cadence);
   if (cadence === 'oneTime') {
@@ -373,36 +398,57 @@ export function paymentScheduleRoleActions(
   } else {
     amount(spendingWindowSlots);
   }
+  let programId: string;
+  let limit: AddRoleAction;
   if (asset.kind === 'token') {
     const mint = validateAddress(asset.mint);
-    return spendingWindowSlots === undefined
-      ? [
-          {
+    const matchingProgram = [
+      'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+      'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+    ].find((candidate) => {
+      const [tokenAccount] = PublicKey.findProgramAddressSync(
+        [
+          new PublicKey(recipient).toBytes(),
+          new PublicKey(candidate).toBytes(),
+          new PublicKey(mint).toBytes(),
+        ],
+        new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+      );
+      return tokenAccount.toBase58() === destination;
+    });
+    if (matchingProgram === undefined)
+      throw new Error('Transfer program does not match the token destination');
+    programId = matchingProgram;
+    limit =
+      spendingWindowSlots === undefined
+        ? {
             type: 'tokenDestinationLimit',
             mint,
             amount: amountBaseUnits,
             destination,
-          },
-        ]
-      : [
-          {
+          }
+        : {
             type: 'tokenRecurringDestinationLimit',
             mint,
             recurringAmount: amountBaseUnits,
             window: spendingWindowSlots,
             destination,
-          },
-        ];
+          };
+  } else {
+    if (asset.kind !== 'nativeSol')
+      throw new Error('Unsupported schedule asset');
+    if (destination !== recipient)
+      throw new Error('SOL destination does not match the recipient');
+    programId = SystemProgram.programId.toBase58();
+    limit =
+      spendingWindowSlots === undefined
+        ? { type: 'solDestinationLimit', amount: amountBaseUnits, destination }
+        : {
+            type: 'solRecurringDestinationLimit',
+            recurringAmount: amountBaseUnits,
+            window: spendingWindowSlots,
+            destination,
+          };
   }
-  if (asset.kind !== 'nativeSol') throw new Error('Unsupported schedule asset');
-  return spendingWindowSlots === undefined
-    ? [{ type: 'solDestinationLimit', amount: amountBaseUnits, destination }]
-    : [
-        {
-          type: 'solRecurringDestinationLimit',
-          recurringAmount: amountBaseUnits,
-          window: spendingWindowSlots,
-          destination,
-        },
-      ];
+  return [limit, { type: 'program', programId }];
 }

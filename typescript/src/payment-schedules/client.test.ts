@@ -1,9 +1,15 @@
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from '@solana/spl-token';
+import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { expect, test } from 'bun:test';
 import {
+  paymentScheduleRoleActions,
   SwigClient,
   SwigDeveloperSdkError,
-  paymentScheduleRoleActions,
   type CreatePaymentScheduleArgs,
 } from '../index.js';
 
@@ -56,6 +62,7 @@ function response() {
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   };
 }
@@ -88,6 +95,7 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
       window: 100n,
       destination: address,
     },
+    { type: 'program', programId: address },
   ]);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.url).toBe(
@@ -100,97 +108,165 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
   });
 });
 
-test('supports one-time token destination permissions', async () => {
-  const { client } = fixture({
-    schedule: {
-      ...schedule(),
-      terms: {
-        ...schedule().terms,
-        nativeSol: undefined,
-        spendingWindowSlots: undefined,
-        token: { mint },
-        cadence: 'CADENCE_ONE_TIME',
-      },
-    },
-    requiredRoleActions: [
-      {
-        tokenDestinationLimit: {
-          mint,
-          amount: huge.toString(),
-          destination: address,
+test.each(['oneTime', 'monthly'] as const)(
+  'rejects a SOL destination that differs from the requested recipient (%s)',
+  async (cadence) => {
+    const recurring = cadence === 'monthly';
+    const { client } = fixture({
+      schedule: {
+        ...schedule(),
+        destinationAddress: mint,
+        terms: {
+          ...schedule().terms,
+          cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
+          spendingWindowSlots: recurring ? '100' : undefined,
         },
       },
-    ],
-  });
-  const result = await client.paymentSchedules.create({
-    ...args,
-    cadence: 'oneTime',
-    spendingWindowSlots: undefined,
-    asset: { kind: 'token', mint },
-  });
-  expect(result.requiredRoleActions).toEqual([
-    { type: 'tokenDestinationLimit', mint, amount: huge, destination: address },
-  ]);
-});
+      requiredRoleActions: [
+        recurring
+          ? {
+              solRecurringDestinationLimit: {
+                recurringAmount: huge.toString(),
+                window: '100',
+                destination: mint,
+              },
+            }
+          : {
+              solDestinationLimit: {
+                amount: huge.toString(),
+                destination: mint,
+              },
+            },
+        { program: { programId: address } },
+      ],
+    });
+    await expect(
+      client.paymentSchedules.create({
+        ...args,
+        ...(recurring
+          ? { cadence: 'monthly', spendingWindowSlots: 100n }
+          : { cadence: 'oneTime', spendingWindowSlots: undefined }),
+      }),
+    ).rejects.toThrow('SOL destination does not match the recipient');
+  },
+);
 
-test.each([
-  {
-    token: false,
-    recurring: false,
-    action: { type: 'solDestinationLimit', amount: huge, destination },
-  },
-  {
-    token: false,
-    recurring: true,
-    action: {
-      type: 'solRecurringDestinationLimit',
-      recurringAmount: huge,
-      window: 100n,
-      destination,
-    },
-  },
-  {
-    token: true,
-    recurring: false,
-    action: {
-      type: 'tokenDestinationLimit',
-      mint,
-      amount: huge,
-      destination,
-    },
-  },
-  {
-    token: true,
-    recurring: true,
-    action: {
-      type: 'tokenRecurringDestinationLimit',
-      mint,
-      recurringAmount: huge,
-      window: 100n,
-      destination,
-    },
-  },
-])(
-  'rebuilds the backend destination permission from a fetched schedule',
-  async ({ token, recurring, action }) => {
-    // These are the four variants in transaction-service create_schedule/role_action.rs.
-    const { client, requests } = fixture({
+test.each([TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID])(
+  'supports only the matching token transfer program (%s)',
+  async (program) => {
+    const destination = getAssociatedTokenAddressSync(
+      new PublicKey(mint),
+      new PublicKey(address),
+      true,
+      program,
+    ).toBase58();
+    const body = {
       schedule: {
         ...schedule(),
         destinationAddress: destination,
         terms: {
           ...schedule().terms,
-          recipientOwner: token ? mint : destination,
-          nativeSol: token ? undefined : {},
-          token: token ? { mint } : undefined,
-          cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
-          spendingWindowSlots: recurring ? '100' : undefined,
+          nativeSol: undefined,
+          spendingWindowSlots: undefined,
+          token: { mint },
+          cadence: 'CADENCE_ONE_TIME',
         },
       },
+      requiredRoleActions: [
+        {
+          tokenDestinationLimit: { mint, amount: huge.toString(), destination },
+        },
+        { program: { programId: program.toBase58() } },
+      ],
+    };
+    const request = {
+      ...args,
+      cadence: 'oneTime',
+      spendingWindowSlots: undefined,
+      asset: { kind: 'token', mint },
+    } satisfies CreatePaymentScheduleArgs;
+    const { client } = fixture(body);
+    const result = await client.paymentSchedules.create(request);
+    expect(result.requiredRoleActions).toEqual([
+      { type: 'tokenDestinationLimit', mint, amount: huge, destination },
+      { type: 'program', programId: program.toBase58() },
+    ]);
+    const otherProgram = program.equals(TOKEN_PROGRAM_ID)
+      ? TOKEN_2022_PROGRAM_ID
+      : TOKEN_PROGRAM_ID;
+    const mismatched = fixture({
+      ...body,
+      requiredRoleActions: [
+        body.requiredRoleActions[0],
+        { program: { programId: otherProgram.toBase58() } },
+      ],
     });
-    const fetched = await client.paymentSchedules.get({ scheduleId: id });
-    expect(paymentScheduleRoleActions(fetched.schedule)).toEqual([action]);
-    expect(requests).toHaveLength(1);
+    await expect(
+      mismatched.client.paymentSchedules.create(request),
+    ).rejects.toThrow('token destination');
+  },
+);
+
+test.each([undefined, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID])(
+  'rebuilds the complete grant from a fetched schedule (%s)',
+  async (program) => {
+    for (const recurring of [false, true]) {
+      const recipientOwner = destination;
+      const destinationAddress = program
+        ? getAssociatedTokenAddressSync(
+            new PublicKey(mint),
+            new PublicKey(recipientOwner),
+            true,
+            program,
+          ).toBase58()
+        : recipientOwner;
+      const { client, requests } = fixture({
+        schedule: {
+          ...schedule(),
+          destinationAddress,
+          terms: {
+            ...schedule().terms,
+            recipientOwner,
+            nativeSol: program ? undefined : {},
+            token: program ? { mint } : undefined,
+            cadence: recurring ? 'CADENCE_MONTHLY' : 'CADENCE_ONE_TIME',
+            spendingWindowSlots: recurring ? '100' : undefined,
+          },
+        },
+      });
+      const fetched = await client.paymentSchedules.get({ scheduleId: id });
+      expect(paymentScheduleRoleActions(fetched.schedule)).toEqual([
+        program
+          ? recurring
+            ? {
+                type: 'tokenRecurringDestinationLimit',
+                mint,
+                recurringAmount: huge,
+                window: 100n,
+                destination: destinationAddress,
+              }
+            : {
+                type: 'tokenDestinationLimit',
+                mint,
+                amount: huge,
+                destination: destinationAddress,
+              }
+          : recurring
+            ? {
+                type: 'solRecurringDestinationLimit',
+                recurringAmount: huge,
+                window: 100n,
+                destination: destinationAddress,
+              }
+            : {
+                type: 'solDestinationLimit',
+                amount: huge,
+                destination: destinationAddress,
+              },
+        { type: 'program', programId: program?.toBase58() ?? address },
+      ]);
+      expect(requests).toHaveLength(1);
+    }
   },
 );
 
@@ -242,6 +318,19 @@ test('permission rebuilding rejects invalid JavaScript values instead of widenin
 });
 
 test.each([
+  { requiredRoleActions: response().requiredRoleActions.slice(0, 1) },
+  {
+    requiredRoleActions: [
+      response().requiredRoleActions[0],
+      { programAll: {} },
+    ],
+  },
+  {
+    requiredRoleActions: [
+      response().requiredRoleActions[0],
+      { program: { programId: mint } },
+    ],
+  },
   { requiredRoleActions: [{ all: {} }] },
   {
     requiredRoleActions: [
@@ -252,6 +341,7 @@ test.each([
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   },
   {
@@ -263,6 +353,7 @@ test.each([
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   },
   {
