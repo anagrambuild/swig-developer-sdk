@@ -8,6 +8,8 @@ export const configSchema = z.object({
   configured: z.boolean(),
   network: z.literal('devnet'),
   policyId: z.string(),
+  walletTemplateId: z.string(),
+  policyName: z.string(),
   agentPublicKeys: z.array(z.string()).length(3),
   programId: z.string(),
 });
@@ -20,10 +22,11 @@ export const walletSchema = z.object({
 export const walletsSchema = z.object({ wallets: z.array(walletSchema) });
 const activitySchema = z.object({
   id: z.string(),
+  owner: z.string(),
   config: z.string().optional(),
   wallet: z.string().optional(),
   agent: z.number().int().min(0).max(2),
-  kind: z.enum(['grant', 'join', 'trade', 'probe', 'revoke']),
+  kind: z.enum(['create', 'grant', 'join', 'trade', 'probe', 'revoke']),
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),
   message: z.string(),
   limitRejected: z.boolean().optional(),
@@ -41,6 +44,7 @@ export const commandSchema = activitySchema.extend({ transaction: z.string() });
 export type Command = z.infer<typeof commandSchema>;
 export const deskSchema = z.object({
   owner: z.string().nullable(),
+  applicationWallet: z.boolean(),
   slot: z.number(),
   program: z.string(),
   mint: z.string(),
@@ -84,3 +88,6 @@ export const deskSchema = z.object({
   activity: z.array(activitySchema),
 });
 export type Desk = z.infer<typeof deskSchema>;
+export const developerWalletsSchema = z.object({
+  wallets: z.array(walletSchema.extend({ owner: z.string() })),
+});

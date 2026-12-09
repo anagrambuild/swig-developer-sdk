@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx --env-file-if-exists=.env.local server.ts",
+    "admin": "tsx scripts/open-admin.ts",
     "build": "tsc --noEmit && vite build",
     "test": "tsx --test tests/*-check.ts",
     "format": "prettier --check . --ignore-path .gitignore",

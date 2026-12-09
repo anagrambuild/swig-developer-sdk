@@ -9,6 +9,46 @@ export const selectedWalletSchema = z.object({
 });
 export type SelectedWallet = z.infer<typeof selectedWalletSchema>;
 
+const roleSnapshot = z.object({
+  id: z.string(),
+  name: z.string(),
+  keySource: z.literal('atCreation'),
+  permissions: z.array(
+    z.discriminatedUnion('type', [
+      z.object({ type: z.literal('all') }),
+      z.object({ type: z.literal('programAll') }),
+      z.object({
+        type: z.literal('tokenRecurringLimit'),
+        mint: z.string(),
+        recurringAmount: z.string(),
+        window: z.string(),
+      }),
+    ]),
+  ),
+});
+export const appWalletSchema = selectedWalletSchema.extend({
+  owner: z.string(),
+  creationId: z.string().uuid(),
+  setup: z.object({
+    template: z.object({
+      id: z.string(),
+      name: z.string(),
+      description: z.string(),
+      initialRole: roleSnapshot,
+      additionalRoles: z.array(roleSnapshot).length(3),
+    }),
+    authorities: z
+      .array(
+        z.object({
+          roleTemplateId: z.string(),
+          authority: z.object({ ed25519: z.object({ publicKey: z.string() }) }),
+        }),
+      )
+      .length(4),
+  }),
+});
+export type AppWallet = z.infer<typeof appWalletSchema>;
+
 export class DemoState {
   readonly db: DatabaseSync;
 
@@ -21,6 +61,7 @@ export class DemoState {
       CREATE TABLE IF NOT EXISTS attempts (owner TEXT NOT NULL, agent INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner, agent));
       CREATE TABLE IF NOT EXISTS selected_wallets (owner TEXT PRIMARY KEY, wallet TEXT NOT NULL, config TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, owner TEXT NOT NULL, agent INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS app_wallets (owner TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
     // Bind old durable transactions to the wallet they were originally prepared
     // for. Keep their exact transaction bytes, status and idempotency key intact.
@@ -127,5 +168,31 @@ export class DemoState {
           config: attempt.swigConfigAddress,
         };
       });
+  }
+
+  appWallet(owner: string): AppWallet | null {
+    const row = this.db
+      .prepare('SELECT data FROM app_wallets WHERE owner = ?')
+      .get(owner);
+    return row
+      ? appWalletSchema.parse(JSON.parse(z.string().parse(row.data)))
+      : null;
+  }
+
+  saveAppWallet(wallet: AppWallet): void {
+    this.db
+      .prepare(
+        'INSERT INTO app_wallets VALUES (?, ?) ON CONFLICT(owner) DO UPDATE SET data = excluded.data',
+      )
+      .run(wallet.owner, JSON.stringify(appWalletSchema.parse(wallet)));
+  }
+
+  appWallets(): AppWallet[] {
+    return this.db
+      .prepare('SELECT data FROM app_wallets ORDER BY rowid DESC LIMIT 100')
+      .all()
+      .map((row) =>
+        appWalletSchema.parse(JSON.parse(z.string().parse(row.data))),
+      );
   }
 }

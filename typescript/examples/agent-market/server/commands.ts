@@ -5,7 +5,7 @@ export const commandSchema = z.object({
   id: z.string().uuid(),
   owner: z.string(),
   agent: z.number().int().min(0).max(2),
-  kind: z.enum(['grant', 'join', 'trade', 'probe', 'revoke']),
+  kind: z.enum(['create', 'grant', 'join', 'trade', 'probe', 'revoke']),
   wallet: z.string().optional(),
   config: z.string().optional(),
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),

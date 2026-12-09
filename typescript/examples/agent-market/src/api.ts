@@ -7,9 +7,19 @@ import {
   walletsSchema,
   walletSchema,
   loginSchema,
+  developerWalletsSchema,
   type Command,
   type Desk,
 } from './contracts';
+
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 // Only errors share handling. Each endpoint owns its request and validates its
 // response before anything reaches the component.
@@ -17,7 +27,8 @@ async function requireSuccess(response: Response): Promise<void> {
   if (response.ok) return;
   const data: unknown = await response.json().catch(() => null);
   const failure = z.object({ message: z.string() }).safeParse(data);
-  throw new Error(
+  throw new RequestError(
+    response.status,
     failure.success
       ? failure.data.message
       : `Request failed (${response.status}). Resume your saved action.`,
@@ -162,6 +173,94 @@ export async function cancelApproval(
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Swig-Owner': owner },
     body: JSON.stringify({ id }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  return commandSchema.parse(await response.json());
+}
+
+export async function createAppWallet(owner: string): Promise<Command> {
+  const response = await fetch('/api/wallet/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Swig-Owner': owner },
+    body: '{}',
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  return commandSchema.parse(await response.json());
+}
+
+export async function loginDeveloper(token: string): Promise<void> {
+  const response = await fetch('/api/admin/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  z.object({ ok: z.literal(true) }).parse(await response.json());
+}
+
+export async function logoutDeveloper(): Promise<void> {
+  const response = await fetch('/api/admin/logout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  z.object({ ok: z.literal(true) }).parse(await response.json());
+}
+
+export async function fetchDeveloperWallets(signal?: AbortSignal) {
+  const response = await fetch('/api/admin/wallets', {
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+      : AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  return developerWalletsSchema.parse(await response.json()).wallets;
+}
+
+export async function fetchDeveloperDesk(
+  owner: string,
+  signal?: AbortSignal,
+): Promise<Desk> {
+  const response = await fetch(
+    '/api/admin/desk?' + new URLSearchParams({ owner }),
+    {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
+    },
+  );
+  await requireSuccess(response);
+  return deskSchema.parse(await response.json());
+}
+
+export async function trade(
+  owner: string,
+  agent: number,
+  kind: 'trade' | 'probe',
+): Promise<Command> {
+  const response = await fetch('/api/admin/trade', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, agent, kind }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  await requireSuccess(response);
+  return commandSchema.parse(await response.json());
+}
+
+export async function advanceDeveloperTrade(
+  owner: string,
+  id: string,
+): Promise<Command> {
+  const response = await fetch('/api/admin/commands/advance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner, id }),
     signal: AbortSignal.timeout(30_000),
   });
   await requireSuccess(response);
