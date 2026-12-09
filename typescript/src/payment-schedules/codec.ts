@@ -1,4 +1,4 @@
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey, SystemProgram } from '@solana/web3.js';
 import bs58 from 'bs58';
 import type { Network } from '../types/common.js';
 import type { AddRoleAction } from '../types/wallet-actions.js';
@@ -327,10 +327,41 @@ export function validateRequiredActions(
   result: PaymentSchedule,
 ): AddRoleAction[] {
   const actions = validateArray(value);
-  if (actions.length !== 1)
-    throw new Error('Expected exactly one destination permission');
+  if (actions.length !== 2)
+    throw new Error(
+      'Expected a destination limit and transfer program permission',
+    );
+  const programAction = validateObject(actions[1]);
+  if (Object.keys(programAction).length !== 1)
+    throw new Error('Unexpected role permissions');
+  const programId = validateAddress(
+    validateObject(programAction.program).programId,
+  );
   const action = validateObject(actions[0]);
-  const { asset, amountBaseUnits, spendingWindowSlots } = result.terms;
+  const { asset, amountBaseUnits, spendingWindowSlots, recipientOwner } =
+    result.terms;
+  if (asset.kind === 'nativeSol') {
+    if (programId !== SystemProgram.programId.toBase58())
+      throw new Error('Unexpected transfer program');
+  } else {
+    if (
+      ![
+        'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+        'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+      ].includes(programId)
+    )
+      throw new Error('Unexpected transfer program');
+    const [destination] = PublicKey.findProgramAddressSync(
+      [
+        new PublicKey(recipientOwner).toBytes(),
+        new PublicKey(programId).toBytes(),
+        new PublicKey(asset.mint).toBytes(),
+      ],
+      new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+    );
+    if (destination.toBase58() !== result.destinationAddress)
+      throw new Error('Transfer program does not match the token destination');
+  }
   const name =
     asset.kind === 'token'
       ? spendingWindowSlots === undefined
@@ -356,34 +387,33 @@ export function validateRequiredActions(
     throw new Error('Role permission does not match the schedule');
   }
   const destination = result.destinationAddress;
+  let limit: AddRoleAction;
   if (asset.kind === 'token') {
-    return spendingWindowSlots === undefined
-      ? [
-          {
+    limit =
+      spendingWindowSlots === undefined
+        ? {
             type: 'tokenDestinationLimit',
             mint: asset.mint,
             amount: amountBaseUnits,
             destination,
-          },
-        ]
-      : [
-          {
+          }
+        : {
             type: 'tokenRecurringDestinationLimit',
             mint: asset.mint,
             recurringAmount: amountBaseUnits,
             window: spendingWindowSlots,
             destination,
-          },
-        ];
+          };
+  } else {
+    limit =
+      spendingWindowSlots === undefined
+        ? { type: 'solDestinationLimit', amount: amountBaseUnits, destination }
+        : {
+            type: 'solRecurringDestinationLimit',
+            recurringAmount: amountBaseUnits,
+            window: spendingWindowSlots,
+            destination,
+          };
   }
-  return spendingWindowSlots === undefined
-    ? [{ type: 'solDestinationLimit', amount: amountBaseUnits, destination }]
-    : [
-        {
-          type: 'solRecurringDestinationLimit',
-          recurringAmount: amountBaseUnits,
-          window: spendingWindowSlots,
-          destination,
-        },
-      ];
+  return [limit, { type: 'program', programId }];
 }

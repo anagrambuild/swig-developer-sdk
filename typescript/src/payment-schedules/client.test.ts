@@ -1,3 +1,9 @@
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from '@solana/spl-token';
+import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { expect, test } from 'bun:test';
 import {
@@ -54,6 +60,7 @@ function response() {
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   };
 }
@@ -86,6 +93,7 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
       window: 100n,
       destination: address,
     },
+    { type: 'program', programId: address },
   ]);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.url).toBe(
@@ -98,40 +106,76 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
   });
 });
 
-test('supports one-time token destination permissions', async () => {
-  const { client } = fixture({
-    schedule: {
-      ...schedule(),
-      terms: {
-        ...schedule().terms,
-        nativeSol: undefined,
-        spendingWindowSlots: undefined,
-        token: { mint },
-        cadence: 'CADENCE_ONE_TIME',
-      },
-    },
-    requiredRoleActions: [
-      {
-        tokenDestinationLimit: {
-          mint,
-          amount: huge.toString(),
-          destination: address,
+test.each([TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID])(
+  'supports only the matching token transfer program (%s)',
+  async (program) => {
+    const destination = getAssociatedTokenAddressSync(
+      new PublicKey(mint),
+      new PublicKey(address),
+      true,
+      program,
+    ).toBase58();
+    const body = {
+      schedule: {
+        ...schedule(),
+        destinationAddress: destination,
+        terms: {
+          ...schedule().terms,
+          nativeSol: undefined,
+          spendingWindowSlots: undefined,
+          token: { mint },
+          cadence: 'CADENCE_ONE_TIME',
         },
       },
-    ],
-  });
-  const result = await client.paymentSchedules.create({
-    ...args,
-    cadence: 'oneTime',
-    spendingWindowSlots: undefined,
-    asset: { kind: 'token', mint },
-  });
-  expect(result.requiredRoleActions).toEqual([
-    { type: 'tokenDestinationLimit', mint, amount: huge, destination: address },
-  ]);
-});
+      requiredRoleActions: [
+        {
+          tokenDestinationLimit: { mint, amount: huge.toString(), destination },
+        },
+        { program: { programId: program.toBase58() } },
+      ],
+    };
+    const request = {
+      ...args,
+      cadence: 'oneTime',
+      spendingWindowSlots: undefined,
+      asset: { kind: 'token', mint },
+    } satisfies CreatePaymentScheduleArgs;
+    const { client } = fixture(body);
+    const result = await client.paymentSchedules.create(request);
+    expect(result.requiredRoleActions).toEqual([
+      { type: 'tokenDestinationLimit', mint, amount: huge, destination },
+      { type: 'program', programId: program.toBase58() },
+    ]);
+    const otherProgram = program.equals(TOKEN_PROGRAM_ID)
+      ? TOKEN_2022_PROGRAM_ID
+      : TOKEN_PROGRAM_ID;
+    const mismatched = fixture({
+      ...body,
+      requiredRoleActions: [
+        body.requiredRoleActions[0],
+        { program: { programId: otherProgram.toBase58() } },
+      ],
+    });
+    await expect(
+      mismatched.client.paymentSchedules.create(request),
+    ).rejects.toThrow('token destination');
+  },
+);
 
 test.each([
+  { requiredRoleActions: response().requiredRoleActions.slice(0, 1) },
+  {
+    requiredRoleActions: [
+      response().requiredRoleActions[0],
+      { programAll: {} },
+    ],
+  },
+  {
+    requiredRoleActions: [
+      response().requiredRoleActions[0],
+      { program: { programId: mint } },
+    ],
+  },
   { requiredRoleActions: [{ all: {} }] },
   {
     requiredRoleActions: [
@@ -142,6 +186,7 @@ test.each([
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   },
   {
@@ -153,6 +198,7 @@ test.each([
           destination: address,
         },
       },
+      { program: { programId: address } },
     ],
   },
   {
