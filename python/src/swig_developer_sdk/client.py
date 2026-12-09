@@ -8,6 +8,7 @@ import httpx
 from .common import DEFAULT_BACKEND_URL, Network, RetryOptions
 from .core import HttpClient
 from .dex import DexClient
+from .oracle import OracleClient
 from .participant_sets import ParticipantSetsClient
 from .paymaster import PaymasterClient
 from .ramp import RampClient
@@ -48,6 +49,7 @@ class SwigClient:
             timeout=timeout,
         )
         self.dex = DexClient(http, network)
+        self.oracle = OracleClient(http, network)
         self.paymaster = PaymasterClient(http, network)
         self.participant_sets = ParticipantSetsClient(http, network)
         self.ramp = RampClient(http, network)

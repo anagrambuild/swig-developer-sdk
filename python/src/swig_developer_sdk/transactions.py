@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, TypeAlias, cast, overload
+from typing import TYPE_CHECKING, Literal, TypeAlias, cast, overload
 
 import base58
 from solders.message import to_bytes_versioned
@@ -21,6 +21,10 @@ from .common import (
 )
 from .core import HttpClient
 from .errors import SwigResponseError
+
+if TYPE_CHECKING:
+    # The oracle module imports this one; the quote is only an annotation here.
+    from .oracle import OracleQuote
 
 TransactionEncoding = Literal["base64"]
 PreparedTransactionKind = Literal[
@@ -78,6 +82,8 @@ class PreparedTransaction:
     recent_blockhash: str | None = None
     kind: PreparedTransactionKind | None = None
     participant_set_approval_plan: ParticipantSetApprovalPlan | None = None
+    # Set by attach_oracle_quote for the SignV2 of an oracle-limited role.
+    oracle_quote: OracleQuote | None = None
 
 
 @dataclass(frozen=True, slots=True)
