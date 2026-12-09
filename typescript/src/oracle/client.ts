@@ -1,6 +1,7 @@
 import { SwigDeveloperSdkError, type HttpClient } from '../core/index.js';
-import type { Network } from '../types/index.js';
+import type { Network, PreparedTransaction } from '../types/index.js';
 import { toProtoNetwork } from '../wallets/normalizers.js';
+import { attachOracleQuote } from './attach.js';
 import { parseOracleQuote, type OracleQuote } from './quote.js';
 
 export interface GetOracleQuoteArgs {
@@ -35,6 +36,27 @@ export class OracleClient {
       throw quoteError(error);
     }
     return parseOracleQuote(response);
+  };
+
+  /**
+   * Fetches a fresh quote for a prepared transaction and attaches it, replacing an older
+   * one. A passkey (secp256r1) signature already in the transaction stays valid; Ed25519
+   * signatures go on after the refresh, since the quote is part of the message they sign.
+   */
+  refreshQuote = async (
+    prepared: PreparedTransaction,
+  ): Promise<PreparedTransaction> => {
+    const requirement = prepared.oracleQuoteRequirement;
+    if (!requirement)
+      throw new Error(
+        'The prepared transaction has no oracle quote requirement',
+      );
+    const quote = await this.getQuote({
+      swigConfigAddress: requirement.swigConfigAddress,
+      writableAccounts: requirement.writableAccounts,
+      network: prepared.network,
+    });
+    return attachOracleQuote(prepared, quote);
   };
 }
 

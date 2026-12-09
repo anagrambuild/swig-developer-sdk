@@ -124,6 +124,8 @@ export type {
   ListDexTransactionsResult,
   Network,
   NonParticipantWalletAuthority,
+  OracleQuoteMode,
+  OracleQuoteRequirement,
   ParticipantApprovalRequest,
   ParticipantSetApproval,
   ParticipantSetApprovalPlan,

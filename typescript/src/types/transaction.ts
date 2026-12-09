@@ -55,8 +55,19 @@ export interface PreparedTransaction {
   kind?: PreparedTransactionKind;
   signatureRequests: ClientSignatureRequest[];
   participantSetApprovalPlan?: ParticipantSetApprovalPlan;
+  /** Set when the requester role has an oracle USD limit: the transaction needs a quote. */
+  oracleQuoteRequirement?: OracleQuoteRequirement;
   /** The signed USD price quote attached before the SignV2 of an oracle-limited role. */
   oracleQuote?: OracleQuote;
+}
+
+export interface OracleQuoteRequirement {
+  swigConfigAddress: string;
+  /** The SignV2's writable accounts, sent to the quote service. */
+  writableAccounts: string[];
+  developerAccount: string;
+  /** Signs the transaction: the paymaster when it is also the fee payer, otherwise your key. */
+  developerSigner: string;
 }
 
 export interface PreparedTransactionWire {
@@ -76,6 +87,8 @@ export interface PreparedTransactionWire {
   signatureRequests?: ClientSignatureRequestWire[];
   participant_set_approval_plan?: ParticipantSetApprovalPlanWire;
   participantSetApprovalPlan?: ParticipantSetApprovalPlanWire;
+  oracleQuoteRequirement?: unknown;
+  oracle_quote_requirement?: unknown;
 }
 
 export interface ClientSignatureRequest {

@@ -1,4 +1,6 @@
+import { SwigDeveloperSdkError } from '../core/errors.js';
 import type { HttpClient } from '../core/index.js';
+import { OracleClient } from '../oracle/client.js';
 import { templateSetup } from '../policy-templates/codec.js';
 import type {
   AddAuthorizationLockArgs,
@@ -23,6 +25,7 @@ import type {
   ListSwigTokenTransactionsResult,
   ListSwigTokenTransactionsWire,
   Network,
+  OracleQuoteMode,
   PaymentRequiredV2,
   Policy,
   PrepareArgs,
@@ -51,6 +54,7 @@ import {
 } from '../x402/index.js';
 import { WalletHandle } from './handle.js';
 import {
+  batchTransactions,
   normalizeAuthorizationLocks,
   normalizeCreateWalletResponse,
   normalizePreparedTransaction,
@@ -86,11 +90,59 @@ import {
   type WalletReservation,
 } from './reservation.js';
 
+const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112';
+
+/** Keeps the prepared transaction on a quote failure so the caller can quote it again later. */
+function withPrepared(error: unknown, prepared: PreparedTransaction): unknown {
+  return error instanceof SwigDeveloperSdkError
+    ? new SwigDeveloperSdkError(
+        error.message,
+        error.code,
+        error.statusCode,
+        { cause: error.details, prepared },
+        error.grpcCode,
+      )
+    : error;
+}
+
 export class WalletsClient {
+  readonly #oracle: OracleClient;
+
   constructor(
     private readonly http: HttpClient,
     private readonly defaultNetwork?: Network,
-  ) {}
+  ) {
+    this.#oracle = new OracleClient(http, defaultNetwork);
+  }
+
+  /** Attaches a quote when the backend reports the role's oracle USD limit needs one. */
+  #quote = async (
+    prepared: PreparedTransaction,
+    mode: OracleQuoteMode | undefined,
+    debitedMints: string[],
+  ): Promise<PreparedTransaction> => {
+    if (!prepared.oracleQuoteRequirement || mode === 'defer') return prepared;
+    let quoted: PreparedTransaction;
+    try {
+      quoted = await this.#oracle.refreshQuote(prepared);
+    } catch (error) {
+      throw withPrepared(error, prepared);
+    }
+    const unpriced = debitedMints.find(
+      (mint) =>
+        !quoted.oracleQuote?.prices.some((price) => price.mint === mint),
+    );
+    if (unpriced)
+      throw withPrepared(
+        new SwigDeveloperSdkError(
+          `The quote service did not price ${unpriced}, so the spend would fail on chain`,
+          'ORACLE_MINT_NOT_QUOTED',
+          400,
+        ),
+        quoted,
+      );
+    return quoted;
+  };
 
   /** Derive a reserved address without creating or submitting a transaction. */
   reserveAddress = async (
@@ -399,7 +451,16 @@ export class WalletsClient {
       '/transaction/prepare/batch',
       prepareRequest(wallet, args, this.defaultNetwork),
     );
-    return normalizePrepareTransactionsResponse(response);
+    const result = normalizePrepareTransactionsResponse(response);
+    const debitedMints = args.operations.map((operation) =>
+      operation.type === 'transferToken' ? operation.mint : WRAPPED_SOL_MINT,
+    );
+    const quoted = await Promise.all(
+      result.transactions.map((transaction) =>
+        this.#quote(transaction, args.oracleQuote, debitedMints),
+      ),
+    );
+    return { ...result, ...batchTransactions(quoted) };
   };
 
   prepareX402PaymentFromResponse = (
@@ -436,7 +497,11 @@ export class WalletsClient {
       '/transaction/transfer/sol',
       transferSolRequest(wallet, args, this.defaultNetwork),
     );
-    return normalizePreparedTransaction(response);
+    return this.#quote(
+      normalizePreparedTransaction(response),
+      args.oracleQuote,
+      [WRAPPED_SOL_MINT],
+    );
   };
 
   transferToken = async (
@@ -447,7 +512,11 @@ export class WalletsClient {
       '/transaction/transfer/spl-token',
       transferTokenRequest(wallet, args, this.defaultNetwork),
     );
-    return normalizePreparedTransaction(response);
+    return this.#quote(
+      normalizePreparedTransaction(response),
+      args.oracleQuote,
+      [args.mint],
+    );
   };
 
   swap = async (
@@ -550,7 +619,11 @@ export class WalletsClient {
       '/transaction/prepare/custom',
       buildTransactionRequest(wallet, args, this.defaultNetwork),
     );
-    return normalizePreparedTransaction(response);
+    return this.#quote(
+      normalizePreparedTransaction(response),
+      args.oracleQuote,
+      [],
+    );
   };
 }
 
