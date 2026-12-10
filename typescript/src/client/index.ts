@@ -19,6 +19,8 @@ export type {
   X402PreparationResult,
 } from '../types/index.js';
 export { createX402Payment } from '../x402/index.js';
+export * from './falcon512.js';
+export * from './mldsa44.js';
 export {
   signPreparedSwigTransaction,
   signPreparedSwigTransactions,
@@ -28,6 +30,8 @@ export type {
   Secp256r1SigningFns,
   SignPreparedSwigTransactionOptions,
 } from './swig-signing.js';
+export * from './winternitz.js';
+export * from './xmss.js';
 
 export interface SignedPreparedTransaction {
   transaction: string;
