@@ -51,6 +51,38 @@ test('public template inputs preserve explicit grants and exact amounts', () => 
   ]);
 });
 
+test('oracle limits round-trip through stored templates in micro-USD', () => {
+  const stored = [
+    { type: 'OracleLimit', amount: '25000000' },
+    {
+      type: 'OracleRecurringLimit',
+      recurringAmount: '50000000',
+      window: '216000',
+    },
+  ];
+  expect(
+    roleRequest({
+      name: 'Agent',
+      permissions: [
+        { type: 'oracleLimit', amount: 25_000_000n },
+        {
+          type: 'oracleRecurringLimit',
+          recurringAmount: '50000000',
+          window: 216_000,
+        },
+      ],
+    }).permissions,
+  ).toEqual(stored);
+  expect(roleTemplate({ ...agent, permissions: stored }).permissions).toEqual([
+    { type: 'oracleLimit', amount: '25000000' },
+    {
+      type: 'oracleRecurringLimit',
+      recurringAmount: '50000000',
+      window: '216000',
+    },
+  ]);
+});
+
 test('rejects invalid grants, role references, stored authority, and unsigned integer loss', () => {
   expect(() => roleRequest({ name: 'Role', permissions: [] })).toThrow();
   expect(() =>

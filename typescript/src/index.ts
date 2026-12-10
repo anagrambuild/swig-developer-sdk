@@ -17,6 +17,13 @@ export {
   completeOneBusinessGrantAccess,
   redirectToOneBusinessGrantAccess,
 } from './one-business/index.js';
+export {
+  microUsdToUsd,
+  oracleLimits,
+  remainingOracleBudget,
+  usdToMicroUsd,
+} from './oracle/index.js';
+export type { OracleBudget, OracleLimitState } from './oracle/index.js';
 export { ParticipantSetsClient } from './participant-sets/index.js';
 export type { DefaultPaymaster } from './paymaster/client.js';
 export { PaymasterClient } from './paymaster/index.js';

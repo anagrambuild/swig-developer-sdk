@@ -397,6 +397,8 @@ describe('WalletsClient', () => {
         { type: 'stakeRecurringLimit', recurringAmount: 14, window: 15 },
         { type: 'stakeAll' },
         { type: 'subAccount' },
+        { type: 'oracleLimit', amount: 25_000_000n },
+        { type: 'oracleRecurringLimit', recurringAmount: 16, window: 17 },
       ],
     });
 
@@ -469,6 +471,13 @@ describe('WalletsClient', () => {
             },
             { stakeAll: {} },
             { subAccount: {} },
+            { oracleLimit: { amount: '25000000' } },
+            {
+              oracleRecurringLimit: {
+                recurringAmount: '16',
+                window: '17',
+              },
+            },
           ],
         },
       },

@@ -78,7 +78,10 @@ export type AddRoleAction =
   | { type: 'stakeLimit'; amount: Amount }
   | { type: 'stakeRecurringLimit'; recurringAmount: Amount; window: Amount }
   | { type: 'stakeAll' }
-  | { type: 'subAccount' };
+  | { type: 'subAccount' }
+  /** Oracle amounts are micro-USD: 1 USD is 1,000,000. `window` is in slots. */
+  | { type: 'oracleLimit'; amount: Amount }
+  | { type: 'oracleRecurringLimit'; recurringAmount: Amount; window: Amount };
 
 export interface AddRoleArgs {
   feePayer: string;

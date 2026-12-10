@@ -428,6 +428,15 @@ function addRoleActionRequest(action: AddRoleAction) {
       return { stakeAll: {} };
     case 'subAccount':
       return { subAccount: {} };
+    case 'oracleLimit':
+      return { oracleLimit: { amount: normalizeAmount(action.amount) } };
+    case 'oracleRecurringLimit':
+      return {
+        oracleRecurringLimit: {
+          recurringAmount: normalizeAmount(action.recurringAmount),
+          window: normalizeAmount(action.window),
+        },
+      };
   }
 }
 
