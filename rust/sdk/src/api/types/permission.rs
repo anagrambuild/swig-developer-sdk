@@ -84,6 +84,16 @@ pub(crate) enum PolicyPermission {
     },
     StakeAll {},
     SubAccount {},
+    OracleLimit {
+        #[serde_as(as = "DisplayFromStr")]
+        amount: u64,
+    },
+    OracleRecurringLimit {
+        #[serde_as(as = "DisplayFromStr")]
+        recurring_amount: u64,
+        #[serde_as(as = "DisplayFromStr")]
+        window: u64,
+    },
 }
 
 #[cfg(test)]
@@ -171,4 +181,14 @@ pub(crate) enum AddRoleAction {
     },
     StakeAll {},
     SubAccount {},
+    OracleLimit {
+        #[serde_as(as = "DisplayFromStr")]
+        amount: u64,
+    },
+    OracleRecurringLimit {
+        #[serde_as(as = "DisplayFromStr")]
+        recurring_amount: u64,
+        #[serde_as(as = "DisplayFromStr")]
+        window: u64,
+    },
 }

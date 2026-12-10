@@ -7,6 +7,7 @@ pub use wallet::{
 mod api;
 mod config;
 mod http;
+mod oracle;
 mod participants;
 mod paymaster;
 mod ramp;
@@ -26,6 +27,9 @@ pub use x402::{
 
 pub use config::{
     ClientConfig, ClientError, HttpConfig, RampConfig, RampEnvironment, RetryOptions,
+};
+pub use oracle::{
+    micro_usd_to_usd, remaining_oracle_budget, usd_to_micro_usd, InvalidUsdAmount, OracleBudget,
 };
 pub use participants::{
     CompileParticipantSetApprovalsArgs, CompileParticipantSetApprovalsError,

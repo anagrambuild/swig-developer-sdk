@@ -107,6 +107,15 @@ pub enum SwigRolePermission {
         current_amount: u64,
     },
     CloseSwigAuthority,
+    OracleLimit {
+        amount: u64,
+    },
+    OracleRecurringLimit {
+        recurring_amount: u64,
+        window: u64,
+        last_reset: u64,
+        current_amount: u64,
+    },
 }
 
 impl From<ApiRolePermission> for SwigRolePermission {
@@ -246,6 +255,18 @@ impl From<ApiRolePermission> for SwigRolePermission {
                 current_amount,
             },
             ApiRolePermission::CloseSwigAuthority => Self::CloseSwigAuthority,
+            ApiRolePermission::OracleLimit { amount } => Self::OracleLimit { amount },
+            ApiRolePermission::OracleRecurringLimit {
+                recurring_amount,
+                window,
+                last_reset,
+                current_amount,
+            } => Self::OracleRecurringLimit {
+                recurring_amount,
+                window,
+                last_reset,
+                current_amount,
+            },
         }
     }
 }
