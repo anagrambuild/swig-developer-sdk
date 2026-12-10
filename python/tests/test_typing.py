@@ -45,6 +45,32 @@ async def use_sdk() -> str:
             True,
         ),
         (
+            """from swig_developer_sdk import (
+    OracleLimitAction, OracleRecurringLimitAction, SwigRole,
+    micro_usd_to_usd, remaining_oracle_budget, usd_to_micro_usd,
+)
+
+actions = (
+    OracleLimitAction(amount=usd_to_micro_usd("25")),
+    OracleRecurringLimitAction(recurring_amount=usd_to_micro_usd("50"), window=216_000),
+)
+
+def remaining(role: SwigRole, slot: int) -> str:
+    budget = remaining_oracle_budget(role, slot)
+    if budget.status == "limited":
+        return micro_usd_to_usd(budget.remaining_micro_usd)
+    return budget.status
+""",
+            True,
+        ),
+        (
+            """from swig_developer_sdk import SwigRole, remaining_oracle_budget
+def invalid(role: SwigRole) -> int:
+    return remaining_oracle_budget(role, 1).remaining_micro_usd
+""",
+            False,
+        ),
+        (
             """from swig_developer_sdk import Ed25519Authority
 invalid: Ed25519Authority = {"ed25519": {"publik_key": "key"}}
 """,

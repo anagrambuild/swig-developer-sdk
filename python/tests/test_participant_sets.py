@@ -10,6 +10,8 @@ from swig_developer_sdk import (
     AllButManageAuthorityAction,
     Ed25519ParticipantApproval,
     ManageAuthorityAction,
+    OracleLimitAction,
+    OracleRecurringLimitAction,
     ParticipantApprovalRequest,
     ParticipantSetApprovalPlan,
     PreparedTransaction,
@@ -183,6 +185,8 @@ async def test_wallet_roles_add_maps_general_authorities_and_actions() -> None:
             StakeRecurringLimitAction(recurring_amount=14, window=15),
             StakeAllAction(),
             SubAccountAction(),
+            OracleLimitAction(amount=25_000_000),
+            OracleRecurringLimitAction(recurring_amount=16, window=17),
         ),
     )
 
@@ -252,6 +256,8 @@ async def test_wallet_roles_add_maps_general_authorities_and_actions() -> None:
             },
             {"stakeAll": {}},
             {"subAccount": {}},
+            {"oracleLimit": {"amount": "25000000"}},
+            {"oracleRecurringLimit": {"recurringAmount": "16", "window": "17"}},
         ],
     }
 
