@@ -51,6 +51,7 @@ fn transfer() -> PrepareTransferSolArgs {
         destination: key(2),
         amount: u64::MAX,
         requester_authority: authority(),
+        oracle_quote: OracleQuoteMode::Auto,
     }
 }
 
@@ -62,6 +63,7 @@ fn token_transfer() -> PrepareTransferTokenArgs {
         destination_owner: key(2),
         amount: u64::MAX,
         requester_authority: authority(),
+        oracle_quote: OracleQuoteMode::Auto,
     }
 }
 
@@ -616,6 +618,7 @@ async fn transfer_token_returns_native_preparation() -> Result<(), Box<dyn Error
             destination_owner: key(2),
             amount: 1,
             requester_authority: authority(),
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     let transport = client.http.test.lock().map_err(|_| "test transport lock")?;

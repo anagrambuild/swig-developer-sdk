@@ -68,6 +68,7 @@ fn preparation() -> Result<PreparedTransaction, Box<dyn Error>> {
                 })
                 .collect(),
         }),
+        oracle_quote_requirement: None,
         oracle_quote: None,
     })
 }

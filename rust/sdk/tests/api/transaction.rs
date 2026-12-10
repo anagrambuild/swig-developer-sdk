@@ -75,6 +75,7 @@ pub(crate) fn prepared(versioned: bool) -> PreparedTransaction {
         recent_blockhash: Some(RecentBlockhash::new_from_array([3; 32])),
         signature_requests: vec![],
         participant_set_approval_plan: None,
+        oracle_quote_requirement: None,
         oracle_quote: None,
     }
 }

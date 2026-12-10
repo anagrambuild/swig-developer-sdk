@@ -2,7 +2,7 @@ use super::validation;
 use crate::{
     api::{self, types::ramp_order::GetOrderRequest},
     http::HttpError,
-    RampClient, RampOrder,
+    BackendRefusal, RampClient, RampOrder,
 };
 use thiserror::Error;
 #[derive(Debug, Error)]
@@ -33,6 +33,9 @@ pub enum GetRampOrderError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -63,6 +66,7 @@ impl RampClient {
                 order_id: order_id.to_owned(),
             },
             HttpError::Unavailable => GetRampOrderError::ServiceUnavailable,
+            HttpError::Refused(reason) => GetRampOrderError::Refused(reason),
             HttpError::AlreadyExists
             | HttpError::FailedPrecondition
             | HttpError::Aborted

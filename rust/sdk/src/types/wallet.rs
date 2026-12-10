@@ -1,6 +1,6 @@
 use solana_pubkey::Pubkey;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct WalletAddressInfo {
     pub swig_config_address: Pubkey,
     pub wallet_address: Pubkey,

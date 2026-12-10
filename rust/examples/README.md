@@ -1,6 +1,6 @@
 # Rust SDK examples
 
-11 standalone flows: 8 runnable Cargo examples and 3 compile-only async functions.
+12 standalone flows: 8 runnable Cargo examples and 4 compile-only flows.
 Keygen is a separate utility binary. The package is unpublished;
 the SDK remains the default workspace member.
 
@@ -19,6 +19,7 @@ Signer loading and transaction construction stay in each signing flow.
 | [batch_transfer.rs](src/batch_transfer.rs) | `--example batch_transfer` | Prepare SOL and token transfers together, sign, sponsor, confirm |
 | [custom_transaction.rs](src/custom_transaction.rs) | `--example custom_transaction` | Build a Memo instruction locally, prepare through Swig, sign, sponsor, confirm |
 | [participant_transfer.rs](src/participant_transfer.rs) | `--example participant_transfer` | Create an Ed25519/secp256r1 set, grant a role, collect approvals, transfer |
+| [oracle_limit_agent.rs](src/oracle_limit_agent.rs) | Compile-only | Grant an agent key a daily USD budget, spend from it with a quote attached, read what is left |
 | [swap.rs](src/swap.rs) | Compile-only | Swap funded tokens through a configured Jupiter backend, sponsor, confirm |
 | [sponsor_bundle.rs](src/sponsor_bundle.rs) | Compile-only | Build two native SOL transfers and a Jito tip, sponsor a Mainnet bundle, confirm |
 | [ramp_sell.rs](src/ramp_sell.rs) | Compile-only | Quote, create/read a sell order, prepare, sign, submit, confirm the deposit |
@@ -199,6 +200,20 @@ Wallet reuse, recipient selection, the 1,000,000-lamport default, and fixed
 ```sh
 cargo +1.87.0 run --locked -p swig-developer-sdk-examples --example participant_transfer
 ```
+
+## Adapt an oracle-limited agent
+
+This compile-only flow is three async functions rather than one `example()`.
+`grant_daily_budget` prepares a role that gives an agent key a daily USD
+budget, such as `"50"`, for SOL and every token; the wallet's root authority
+signs it like any other role change. `agent_pays` prepares a SOL transfer as the agent, which comes back
+with a signed price quote attached, signs it with the agent key and sponsors it.
+`remaining_budgets` reads what each budgeted role can still spend at a slot.
+
+Oracle USD limits run on Devnet only for now. The organization needs a Pro,
+Ultra or Enterprise plan and its paymaster registered as the developer signer
+in the dashboard. A quote is accepted for 16 slots, so sign and sponsor right
+after preparing. See the SDK README's "Oracle USD limits" section.
 
 ## Adapt a Jupiter swap
 

@@ -1,7 +1,7 @@
 use super::validation;
 use crate::{
-    http::HttpError, RampBuyQuote, RampClient, RampEnvironment, RampLocation, RampOrderRequest,
-    RampRoute, RampSellQuote,
+    http::HttpError, BackendRefusal, RampBuyQuote, RampClient, RampEnvironment, RampLocation,
+    RampOrderRequest, RampRoute, RampSellQuote,
 };
 use thiserror::Error;
 pub struct GetRampQuotesArgs {
@@ -48,6 +48,9 @@ pub enum GetRampQuotesError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl RampClient {
@@ -88,6 +91,7 @@ impl RampClient {
                     GetRampQuotesError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => GetRampQuotesError::ServiceUnavailable,
+                HttpError::Refused(reason) => GetRampQuotesError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition

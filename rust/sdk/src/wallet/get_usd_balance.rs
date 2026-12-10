@@ -4,7 +4,7 @@ use thiserror::Error;
 use crate::{
     api::{error::ApiConversionError, types::assets::UsdBalance},
     http::HttpError,
-    SwigUsdBalance, WalletClient,
+    BackendRefusal, SwigUsdBalance, WalletClient,
 };
 
 /// Failures returned by `get_usd_balance`.
@@ -33,6 +33,9 @@ pub enum GetUsdBalanceError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -60,6 +63,7 @@ impl WalletClient {
                 GetUsdBalanceError::InvalidInput("service rejected the request")
             }
             HttpError::Unavailable => GetUsdBalanceError::ServiceUnavailable,
+            HttpError::Refused(reason) => GetUsdBalanceError::Refused(reason),
             HttpError::NotFound
             | HttpError::AlreadyExists
             | HttpError::FailedPrecondition

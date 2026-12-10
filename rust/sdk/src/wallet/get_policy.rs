@@ -7,7 +7,7 @@ use crate::{
         types::policy::{Policy as ApiPolicy, PolicyKeySource},
     },
     http::HttpError,
-    WalletAuthority, WalletClient, WalletPermission,
+    BackendRefusal, WalletAuthority, WalletClient, WalletPermission,
 };
 
 #[derive(Clone)]
@@ -51,6 +51,9 @@ pub enum GetPolicyError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -82,6 +85,7 @@ impl WalletClient {
                     policy_id: policy_id.to_owned(),
                 },
                 HttpError::Unavailable => GetPolicyError::ServiceUnavailable,
+                HttpError::Refused(reason) => GetPolicyError::Refused(reason),
                 HttpError::AlreadyExists
                 | HttpError::FailedPrecondition
                 | HttpError::Aborted

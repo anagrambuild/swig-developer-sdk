@@ -9,7 +9,8 @@ use crate::{
         },
     },
     http::HttpError,
-    PreparedTransaction, WalletClient,
+    oracle::WRAPPED_SOL_MINT,
+    BackendRefusal, OracleQuoteError, OracleQuoteMode, PreparedTransaction, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -21,6 +22,7 @@ pub struct PrepareTransferSolArgs {
     pub destination: Pubkey,
     pub amount: u64,
     pub requester_authority: WalletAuthority,
+    pub oracle_quote: OracleQuoteMode,
 }
 
 #[derive(Clone)]
@@ -31,6 +33,7 @@ pub struct PrepareTransferTokenArgs {
     pub destination_owner: Pubkey,
     pub amount: u64,
     pub requester_authority: WalletAuthority,
+    pub oracle_quote: OracleQuoteMode,
 }
 
 #[derive(Debug, Error)]
@@ -61,6 +64,12 @@ pub enum PrepareTransferSolError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
+
+    #[error(transparent)]
+    OracleQuote(OracleQuoteError),
 }
 
 #[derive(Debug, Error)]
@@ -88,10 +97,17 @@ pub enum PrepareTransferTokenError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
+
+    #[error(transparent)]
+    OracleQuote(OracleQuoteError),
 }
 
 impl WalletClient {
-    /// Prepares an unsigned SOL transfer.
+    /// Prepares an unsigned SOL transfer. A role with an oracle USD limit gets a fresh quote
+    /// attached unless `oracle_quote` is `Defer`.
     pub async fn prepare_transfer_sol(
         &self,
         args: PrepareTransferSolArgs,
@@ -136,6 +152,7 @@ impl WalletClient {
                     PrepareTransferSolError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => PrepareTransferSolError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareTransferSolError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition
@@ -155,10 +172,13 @@ impl WalletClient {
                 PrepareTransferSolError::InvalidResponse(message)
             },
         )?;
-        Ok(prepared)
+        self.quote_prepared(prepared, args.oracle_quote, &[WRAPPED_SOL_MINT])
+            .await
+            .map_err(PrepareTransferSolError::OracleQuote)
     }
 
-    /// Prepares an unsigned token transfer.
+    /// Prepares an unsigned token transfer. A role with an oracle USD limit gets a fresh quote
+    /// attached unless `oracle_quote` is `Defer`.
     pub async fn prepare_transfer_token(
         &self,
         args: PrepareTransferTokenArgs,
@@ -206,6 +226,7 @@ impl WalletClient {
                     PrepareTransferTokenError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => PrepareTransferTokenError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareTransferTokenError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition
@@ -225,6 +246,8 @@ impl WalletClient {
                 PrepareTransferTokenError::InvalidResponse(message)
             },
         )?;
-        Ok(prepared)
+        self.quote_prepared(prepared, args.oracle_quote, &[args.mint])
+            .await
+            .map_err(PrepareTransferTokenError::OracleQuote)
     }
 }

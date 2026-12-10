@@ -24,5 +24,5 @@ pub use assets::{AssetTransfer, TransactionDirection, WalletTransaction, WalletT
 pub use transaction::ClientSignatureRequest;
 
 mod wallet;
-pub use transaction::{PreparedTransaction, RecentBlockhash};
+pub use transaction::{OracleQuoteRequirement, PreparedTransaction, RecentBlockhash};
 pub use wallet::WalletAddressInfo;

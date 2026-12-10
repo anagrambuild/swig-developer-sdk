@@ -5,7 +5,7 @@ use crate::{
     },
     http::HttpError,
     wallet::prepared::validate_prepared_context,
-    PreparedTransaction, WalletAuthority, WalletClient,
+    BackendRefusal, PreparedTransaction, WalletAuthority, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -73,6 +73,8 @@ pub enum AuthorizationLockError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl From<HttpError> for AuthorizationLockError {
@@ -86,6 +88,7 @@ impl From<HttpError> for AuthorizationLockError {
             HttpError::PermissionDenied => Self::PermissionDenied,
             HttpError::InvalidArgument => Self::InvalidInput("service rejected the request"),
             HttpError::Unavailable => Self::ServiceUnavailable,
+            HttpError::Refused(reason) => Self::Refused(reason),
             HttpError::NotFound
             | HttpError::AlreadyExists
             | HttpError::FailedPrecondition

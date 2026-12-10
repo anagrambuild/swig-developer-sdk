@@ -28,11 +28,12 @@ pub use x402::{
 pub use config::{
     ClientConfig, ClientError, HttpConfig, RampConfig, RampEnvironment, RetryOptions,
 };
+pub use http::BackendRefusal;
 pub use oracle::{
     attach_oracle_quote, decode_swig_oracle_failure, micro_usd_to_usd, remaining_oracle_budget,
     usd_to_micro_usd, AttachOracleQuoteError, GetOracleQuoteArgs, GetOracleQuoteError,
-    InvalidUsdAmount, OracleBudget, OracleChargeError, OracleQuote, OracleQuotePrice,
-    SwigOracleFailure,
+    InvalidUsdAmount, OracleBudget, OracleChargeError, OracleQuote, OracleQuoteError,
+    OracleQuoteMode, OracleQuotePrice, RefreshOracleQuoteError, SwigOracleFailure,
 };
 pub use participants::{
     CompileParticipantSetApprovalsArgs, CompileParticipantSetApprovalsError,
@@ -97,7 +98,7 @@ pub use wallet::{ListSwigTokenTransactionsArgs, ListTokenTransactionsError};
 
 pub use types::{ClientSignatureRequest, ParticipantApprovalRequest, ParticipantSetApprovalPlan};
 
-pub use types::{PreparedTransaction, RecentBlockhash, WalletAddressInfo};
+pub use types::{OracleQuoteRequirement, PreparedTransaction, RecentBlockhash, WalletAddressInfo};
 
 pub use wallet::{PrepareCreateWalletArgs, PrepareCreateWalletError, WalletCreation};
 

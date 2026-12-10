@@ -9,7 +9,8 @@ use crate::{
         },
     },
     http::HttpError,
-    PreparedTransaction, WalletClient,
+    oracle::WRAPPED_SOL_MINT,
+    BackendRefusal, OracleQuoteError, OracleQuoteMode, PreparedTransaction, WalletClient,
 };
 use solana_pubkey::Pubkey;
 use thiserror::Error;
@@ -33,6 +34,7 @@ pub struct PrepareTransfersArgs {
     pub fee_payer: Pubkey,
     pub requester_authority: WalletAuthority,
     pub operations: Vec<PrepareOperation>,
+    pub oracle_quote: OracleQuoteMode,
 }
 
 #[derive(Debug, Error)]
@@ -60,10 +62,17 @@ pub enum PrepareTransfersError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
+
+    #[error(transparent)]
+    OracleQuote(OracleQuoteError),
 }
 
 impl WalletClient {
-    /// Prepares an ordered set of transfer operations.
+    /// Prepares an ordered set of transfer operations. A role with an oracle USD limit gets a
+    /// fresh quote attached unless `oracle_quote` is `Defer`.
     pub async fn prepare_transfers(
         &self,
         args: PrepareTransfersArgs,
@@ -87,6 +96,14 @@ impl WalletClient {
             ));
         }
         let swig_config_address = args.swig_config_address;
+        let debited_mints: Vec<Pubkey> = args
+            .operations
+            .iter()
+            .map(|operation| match operation {
+                PrepareOperation::TransferSol { .. } => WRAPPED_SOL_MINT,
+                PrepareOperation::TransferToken { mint, .. } => *mint,
+            })
+            .collect();
         let body = PrepareRequest {
             network: self.network.into(),
             swig_address: swig_config_address,
@@ -136,6 +153,7 @@ impl WalletClient {
                     PrepareTransfersError::InvalidInput("service rejected the request")
                 }
                 HttpError::Unavailable => PrepareTransfersError::ServiceUnavailable,
+                HttpError::Refused(reason) => PrepareTransfersError::Refused(reason),
                 HttpError::NotFound
                 | HttpError::AlreadyExists
                 | HttpError::FailedPrecondition
@@ -143,8 +161,11 @@ impl WalletClient {
                 | HttpError::ResourceExhausted
                 | HttpError::UnexpectedStatus(_) => PrepareTransfersError::UnexpectedServiceFailure,
             })?;
-        normalize_batch(batch, Some(swig_config_address), self.network).map_err(
+        let prepared = normalize_batch(batch, Some(swig_config_address), self.network).map_err(
             |ApiConversionError::Invalid(message)| PrepareTransfersError::InvalidResponse(message),
-        )
+        )?;
+        self.quote_prepared(prepared, args.oracle_quote, &debited_mints)
+            .await
+            .map_err(PrepareTransfersError::OracleQuote)
     }
 }

@@ -57,15 +57,43 @@ pub(crate) struct PreparedTransaction {
     pub signature_requests: Vec<ClientSignatureRequest>,
     #[serde(alias = "participant_set_approval_plan")]
     pub participant_set_approval_plan: Option<ParticipantSetApprovalPlan>,
+    // Read from the backend only, like kind: the SDK never sends it back.
+    #[serde(alias = "oracle_quote_requirement", skip_serializing)]
+    pub oracle_quote_requirement: Option<OracleQuoteRequirement>,
+}
+
+#[serde_as]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OracleQuoteRequirement {
+    #[serde(alias = "swig_config_address")]
+    #[serde_as(as = "DisplayFromStr")]
+    pub swig_config_address: Pubkey,
+    #[serde(alias = "writable_accounts")]
+    #[serde_as(as = "Vec<DisplayFromStr>")]
+    pub writable_accounts: Vec<Pubkey>,
+    #[serde(alias = "developer_account")]
+    #[serde_as(as = "DisplayFromStr")]
+    pub developer_account: Pubkey,
+    #[serde(alias = "developer_signer")]
+    #[serde_as(as = "DisplayFromStr")]
+    pub developer_signer: Pubkey,
 }
 
 pub(crate) fn validate_prepared_transaction_shape(value: &Value) -> Result<(), ApiConversionError> {
     let fields = value.as_object().ok_or(ApiConversionError::Invalid(
         "malformed prepared transaction",
     ))?;
-    if fields
-        .get("wallet")
-        .is_some_and(|wallet| !wallet.is_null() && !wallet.is_object())
+    // Serde also reads a struct from a positional array.
+    let objects = [
+        "wallet",
+        "oracleQuoteRequirement",
+        "oracle_quote_requirement",
+    ];
+    if objects
+        .iter()
+        .filter_map(|field| fields.get(*field))
+        .any(|value| !value.is_null() && !value.is_object())
     {
         return Err(ApiConversionError::Invalid(
             "malformed prepared transaction",

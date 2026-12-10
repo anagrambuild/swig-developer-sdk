@@ -13,9 +13,9 @@ use solana_signature::Signature;
 use solana_signer::{null_signer::NullSigner, Signer};
 use solana_transaction::versioned::VersionedTransaction;
 use swig_developer_sdk::{
-    ClientConfig, Network, PaymasterClient, PrepareCreateWalletArgs, PrepareOperation,
-    PrepareTransfersArgs, PreparedTransaction, SponsorSignedTransactionArgs, WalletAddressInfo,
-    WalletAuthority, WalletClient,
+    ClientConfig, Network, OracleQuoteMode, PaymasterClient, PrepareCreateWalletArgs,
+    PrepareOperation, PrepareTransfersArgs, PreparedTransaction, SponsorSignedTransactionArgs,
+    WalletAddressInfo, WalletAuthority, WalletClient,
 };
 
 const SWIG_PROGRAM_ID: Pubkey = pubkey!("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
@@ -160,6 +160,7 @@ pub async fn example() -> Result<()> {
                     amount: token_amount,
                 },
             ],
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     let transaction = sign_prepared_transaction(prepared, &signer, fee_payer)?;

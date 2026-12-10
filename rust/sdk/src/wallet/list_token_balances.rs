@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::{
     api::{error::ApiConversionError, types::assets::BalanceSummary},
     http::HttpError,
-    WalletBalanceSummary, WalletClient,
+    BackendRefusal, WalletBalanceSummary, WalletClient,
 };
 
 /// Failures returned by `list_token_balances`.
@@ -35,6 +35,9 @@ pub enum ListTokenBalancesError {
 
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl WalletClient {
@@ -64,6 +67,7 @@ impl WalletClient {
                 ListTokenBalancesError::InvalidInput("service rejected the request")
             }
             HttpError::Unavailable => ListTokenBalancesError::ServiceUnavailable,
+            HttpError::Refused(reason) => ListTokenBalancesError::Refused(reason),
             HttpError::NotFound
             | HttpError::AlreadyExists
             | HttpError::FailedPrecondition

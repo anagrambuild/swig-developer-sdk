@@ -17,8 +17,8 @@ use solana_signer::{null_signer::NullSigner, Signer};
 use solana_transaction::versioned::VersionedTransaction;
 use swig_developer_sdk::{
     ClientConfig, CompileParticipantSetApprovalsArgs, Ed25519ParticipantSigner, Network,
-    ParticipantApprovalRequest, ParticipantSetApprovalPlan, ParticipantSigner, PaymasterClient,
-    PrepareAddRoleArgs, PrepareCreateParticipantSetArgs, PrepareCreateWalletArgs,
+    OracleQuoteMode, ParticipantApprovalRequest, ParticipantSetApprovalPlan, ParticipantSigner,
+    PaymasterClient, PrepareAddRoleArgs, PrepareCreateParticipantSetArgs, PrepareCreateWalletArgs,
     PrepareTransferSolArgs, Secp256r1ParticipantSigner, SponsorSignedTransactionArgs,
     WalletAddressInfo, WalletAuthority, WalletClient, WalletPermission,
 };
@@ -209,6 +209,7 @@ pub async fn example() -> Result<()> {
             requester_authority: participant_authority,
             destination,
             amount,
+            oracle_quote: OracleQuoteMode::Auto,
         })
         .await?;
     ensure!(

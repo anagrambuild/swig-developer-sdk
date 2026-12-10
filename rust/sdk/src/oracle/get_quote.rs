@@ -8,7 +8,7 @@ use crate::{
         types::oracle::CreateOracleQuoteRequest,
     },
     http::HttpError,
-    WalletClient,
+    BackendRefusal, Network, WalletClient,
 };
 
 #[derive(Clone)]
@@ -31,6 +31,9 @@ pub enum GetOracleQuoteError {
 
     #[error("no oracle quote is available for this network or these accounts")]
     NotAvailable,
+
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 
     #[error("the service rejected the oracle quote request")]
     InvalidRequest,
@@ -60,13 +63,21 @@ impl WalletClient {
         &self,
         args: GetOracleQuoteArgs,
     ) -> Result<OracleQuote, GetOracleQuoteError> {
+        self.oracle_quote_on(self.network, args).await
+    }
+
+    pub(super) async fn oracle_quote_on(
+        &self,
+        network: Network,
+        args: GetOracleQuoteArgs,
+    ) -> Result<OracleQuote, GetOracleQuoteError> {
         if !(1..=100).contains(&args.writable_accounts.len()) {
             return Err(GetOracleQuoteError::InvalidInput(
                 "an oracle quote prices 1 to 100 writable accounts",
             ));
         }
         let request = CreateOracleQuoteRequest {
-            network: self.network.into(),
+            network: network.into(),
             swig_config_address: args.swig_config_address,
             writable_accounts: args.writable_accounts,
         };
@@ -87,6 +98,7 @@ impl WalletClient {
                     HttpError::Unauthenticated => GetOracleQuoteError::AuthenticationFailed,
                     HttpError::PermissionDenied => GetOracleQuoteError::PlanRequired,
                     HttpError::FailedPrecondition => GetOracleQuoteError::NotAvailable,
+                    HttpError::Refused(reason) => GetOracleQuoteError::Refused(reason),
                     HttpError::InvalidArgument => GetOracleQuoteError::InvalidRequest,
                     HttpError::ResourceExhausted => GetOracleQuoteError::RateLimited,
                     HttpError::Unavailable => GetOracleQuoteError::ServiceUnavailable,

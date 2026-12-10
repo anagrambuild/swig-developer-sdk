@@ -4,7 +4,7 @@ use thiserror::Error;
 use crate::{
     api::{get_paymaster_balance::get_paymaster_balance, types::paymaster},
     http::HttpError,
-    PaymasterClient,
+    BackendRefusal, PaymasterClient,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +40,8 @@ pub enum GetPaymasterBalanceError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl PaymasterClient {
@@ -75,6 +77,7 @@ impl PaymasterClient {
                 HttpError::Unauthenticated => GetPaymasterBalanceError::AuthenticationFailed,
                 HttpError::PermissionDenied => GetPaymasterBalanceError::PermissionDenied,
                 HttpError::Unavailable => GetPaymasterBalanceError::ServiceUnavailable,
+                HttpError::Refused(reason) => GetPaymasterBalanceError::Refused(reason),
                 HttpError::InvalidArgument
                 | HttpError::NotFound
                 | HttpError::AlreadyExists

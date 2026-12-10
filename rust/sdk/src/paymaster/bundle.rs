@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     api::{sponsor_bundle::sponsor_bundle, types::paymaster},
     http::HttpError,
-    Network, PaymasterClient,
+    BackendRefusal, Network, PaymasterClient,
 };
 
 pub struct SponsorSignedTransactionBundleArgs {
@@ -45,6 +45,8 @@ pub enum SponsorBundleError {
     InvalidResponse(&'static str),
     #[error("unexpected service failure")]
     UnexpectedServiceFailure,
+    #[error("request refused: {0}")]
+    Refused(BackendRefusal),
 }
 
 impl PaymasterClient {
@@ -90,6 +92,7 @@ impl PaymasterClient {
             HttpError::InvalidArgument => SponsorBundleError::InvalidInput("bundle rejected"),
             HttpError::AlreadyExists => SponsorBundleError::IdempotencyConflict,
             HttpError::Unavailable => SponsorBundleError::ServiceUnavailable,
+            HttpError::Refused(reason) => SponsorBundleError::Refused(reason),
             HttpError::NotFound
             | HttpError::FailedPrecondition
             | HttpError::Aborted
