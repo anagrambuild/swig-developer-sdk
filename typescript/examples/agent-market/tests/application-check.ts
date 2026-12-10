@@ -103,6 +103,8 @@ async function fixture(
     creationAuthority?: Keypair;
     creationActions?: Actions;
     signedPreparation?: boolean;
+    finalizedHeight?: number;
+    walletExists?: boolean;
   } = {},
 ) {
   const state = new DemoState(':memory:');
@@ -195,16 +197,34 @@ async function fixture(
         .object({ id: z.union([z.string(), z.number()]), method: z.string() })
         .parse(JSON.parse(z.string().parse(init?.body)));
       const result =
-        call.method === 'getAccountInfo'
-          ? { context: { slot: 250 }, value: null }
-          : call.method === 'getGenesisHash'
-            ? DEVNET_GENESIS
-            : call.method === 'getLatestBlockhash'
+        call.method === 'getBlockHeight'
+          ? (options.finalizedHeight ?? 350)
+          : call.method === 'isBlockhashValid'
+            ? { context: { slot: 500 }, value: false }
+            : call.method === 'getAccountInfo'
               ? {
-                  context: { slot: 250 },
-                  value: { blockhash: freshHash, lastValidBlockHeight: 400 },
+                  context: { slot: 500 },
+                  value: options.walletExists
+                    ? {
+                        data: ['', 'base64'],
+                        executable: false,
+                        lamports: 1,
+                        owner: payer.toBase58(),
+                        rentEpoch: 0,
+                      }
+                    : null,
                 }
-              : undefined;
+              : call.method === 'getGenesisHash'
+                ? DEVNET_GENESIS
+                : call.method === 'getLatestBlockhash'
+                  ? {
+                      context: { slot: 250 },
+                      value: {
+                        blockhash: freshHash,
+                        lastValidBlockHeight: 400,
+                      },
+                    }
+                  : undefined;
       assert.notEqual(result, undefined, `Unexpected RPC ${call.method}`);
       return Response.json({ jsonrpc: '2.0', id: call.id, result });
     },
@@ -699,5 +719,33 @@ test('only an unsigned Owner-first plan is replaced; submitted setup keeps its e
     );
   } finally {
     state.db.close();
+  }
+});
+
+test('expired creation retries require finalized expiry and absence; a landed wallet is never replaced', async () => {
+  for (const walletExists of [false, true]) {
+    const { state, desk, requests } = await fixture({
+      finalizedHeight: 401,
+      walletExists,
+    });
+    try {
+      const first = await desk.create(owner);
+      if (walletExists) {
+        await assert.rejects(desk.create(owner), /original wallet exists/);
+        assert.equal(getCommand(state, owner, first.id)?.status, 'submit');
+        assert.equal(
+          requests.filter((r) => r.path === '/transaction/wallet/create')
+            .length,
+          1,
+        );
+      } else {
+        const retry = await desk.create(owner);
+        assert.notEqual(retry.id, first.id);
+        assert.equal(getCommand(state, owner, first.id)?.status, 'rejected');
+        assert.equal(retry.status, 'submit');
+      }
+    } finally {
+      state.db.close();
+    }
   }
 });

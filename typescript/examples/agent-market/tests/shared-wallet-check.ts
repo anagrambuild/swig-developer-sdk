@@ -1,3 +1,4 @@
+import bs58 from 'bs58';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -685,6 +686,16 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
       })),
     ],
   };
+  const creationTx = new VersionedTransaction(
+    new TransactionMessage({
+      payerKey: sponsor.publicKey,
+      recentBlockhash: Keypair.generate().publicKey.toBase58(),
+      instructions: [],
+    }).compileToV0Message(),
+  );
+  creationTx.sign([sponsor]);
+  const creationSignature = creationTx.signatures[0];
+  assert.ok(creationSignature);
   const command: Command = {
     id: randomUUID(),
     owner: owner.publicKey.toBase58(),
@@ -693,7 +704,7 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     wallet: config.toBase58(),
     config: config.toBase58(),
     status: 'confirmed',
-    transaction: '',
+    transaction: Buffer.from(creationTx.serialize()).toString('base64'),
     message: 'Created',
     createdAt: 1,
   };
@@ -730,25 +741,28 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     const confirming = {
       ...command,
       status: 'confirm' as const,
-      signature: 'creation-receipt',
+      signature: bs58.encode(new Uint8Array(64).fill(1)),
     };
     saveCommand(state, confirming);
-    const completeRoles = roles;
-    roles = roles.slice(0, 4);
-    await assert.rejects(
-      desk.advance(confirming),
-      /exactly the five saved roles/,
-    );
+    await assert.rejects(desk.advance(confirming), /receipt does not match/);
     assert.equal(
       getCommand(state, command.owner, command.id)?.status,
       'confirm',
     );
-    roles = completeRoles;
-    assert.equal((await desk.advance(confirming)).status, 'confirmed');
+    const completeRoles = roles;
+    roles = roles.filter((role) => role.id !== 0 && role.id !== 9);
+    const validReceipt = {
+      ...confirming,
+      signature: bs58.encode(creationSignature),
+    };
+    saveCommand(state, validReceipt);
+    assert.equal((await desk.advance(validReceipt)).status, 'confirmed');
+    assert.equal((await desk.snapshot(command.owner)).manager?.roleId, null);
     assert.equal(
-      getCommand(state, command.owner, command.id)?.status,
-      'confirmed',
+      (await desk.snapshot(command.owner)).agents[1]?.state,
+      'revoked',
     );
+    roles = completeRoles; // Separate owner-initiated revocation builder scenario.
     const removal = await desk.prepare(command.owner, 0, 'revoke-manager');
     assert.equal(removal.status, 'sign');
     const tx = VersionedTransaction.deserialize(

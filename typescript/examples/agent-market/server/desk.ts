@@ -1,3 +1,4 @@
+import bs58 from 'bs58';
 import {
   ComputeBudgetProgram,
   Connection,
@@ -166,12 +167,27 @@ export class TradingDesk {
       const command = getCommand(this.state, owner, existing.creationId);
       if (!command)
         throw new Error('The saved wallet creation receipt is missing.');
-      // An old, unsigned Owner-first plan can be retired before switching to
-      // Manager setup. Submitted transactions always keep their original receipt.
-      if (
+      const unsignedLegacy =
         command.status === 'sign' &&
-        existing.setup.template.initialRole.name !== 'Manager'
+        existing.setup.template.initialRole.name !== 'Manager';
+      let expiredAtSlot: number | undefined;
+      if (
+        command.status === 'submit' &&
+        !command.signature &&
+        command.lastValidBlockHeight !== undefined &&
+        (await this.rpc.getBlockHeight('finalized')) >
+          command.lastValidBlockHeight
       ) {
+        const tx = VersionedTransaction.deserialize(
+          Buffer.from(command.transaction, 'base64'),
+        );
+        const validity = await this.rpc.isBlockhashValid(
+          tx.message.recentBlockhash,
+          { commitment: 'finalized' },
+        );
+        if (!validity.value) expiredAtSlot = validity.context.slot;
+      }
+      if (unsignedLegacy) {
         const tx = VersionedTransaction.deserialize(
           Buffer.from(command.transaction, 'base64'),
         );
@@ -183,31 +199,27 @@ export class TradingDesk {
           throw new Error(
             'Resume the signed wallet creation before changing its policy.',
           );
-        if (
-          await this.rpc.getAccountInfo(
-            new PublicKey(existing.config),
-            'finalized',
-          )
-        )
-          throw new Error(
-            'The original wallet exists. Recover its saved creation before continuing.',
-          );
-        saveCommand(this.state, {
-          ...command,
-          status: 'rejected',
-          message:
-            'Unsigned Owner-first setup replaced by the selected Manager policy.',
-        });
-      } else if (command.status !== 'rejected') return command;
+      } else if (expiredAtSlot === undefined && command.status !== 'rejected')
+        return command;
+      // Never replace an uncertain submission until its blockhash has expired
+      // on the finalized chain and the wallet is absent at that bank or later.
       if (
-        await this.rpc.getAccountInfo(
-          new PublicKey(existing.config),
-          'finalized',
-        )
+        await this.rpc.getAccountInfo(new PublicKey(existing.config), {
+          commitment: 'finalized',
+          minContextSlot: expiredAtSlot,
+        })
       )
         throw new Error(
           'The original wallet exists. Recover its saved creation before continuing.',
         );
+      if (command.status !== 'rejected')
+        saveCommand(this.state, {
+          ...command,
+          status: 'rejected',
+          message: unsignedLegacy
+            ? 'Unsigned Owner-first setup replaced by the selected Manager policy.'
+            : 'Creation expired without creating a wallet. Safe to prepare a new attempt.',
+        });
     }
     if (
       ownerCommands(this.state, owner).some((command) =>
@@ -1186,49 +1198,25 @@ export class TradingDesk {
         firstCreationConfirmation &&
         application?.setup.template.initialRole.name === 'Manager'
       ) {
-        if (wallet.roles.length !== 5)
-          throw new Error(
-            'Wallet creation did not install exactly the five saved roles.',
-          );
-        for (const binding of application.setup.authorities) {
-          const roles = wallet.findRolesByEd25519SignerPk(
-            new PublicKey(binding.authority.ed25519.publicKey),
-          );
-          const role = roles[0];
-          const saved = [
-            application.setup.template.initialRole,
-            ...application.setup.template.additionalRoles,
-          ].find((role) => role.id === binding.roleTemplateId);
-          if (
-            roles.length !== 1 ||
-            !role ||
-            !saved ||
-            role.authority.type !== AuthorityType.Ed25519
+        // The transaction ID is the fee payer's Ed25519 signature over this
+        // exact atomic creation message. Bind confirmation to that message;
+        // current roles may already have been revoked by Owner in another app.
+        const prepared = VersionedTransaction.deserialize(
+          Buffer.from(command.transaction, 'base64'),
+        );
+        const payer = prepared.message.staticAccountKeys[0];
+        if (
+          !payer ||
+          !command.signature ||
+          !verifyEd25519(
+            payer.toBase58(),
+            prepared.message.serialize(),
+            bs58.decode(command.signature),
           )
-            throw new Error(
-              'Wallet creation installed an unexpected authority.',
-            );
-          if (saved.name === 'Manager') {
-            if (
-              !Buffer.from(role.actions.bytes()).equals(
-                Buffer.from(Actions.set().manageAuthority().get().bytes()),
-              )
-            )
-              throw new Error(
-                'Wallet creation installed unexpected Manager permissions.',
-              );
-          } else if (saved.name === 'Owner') {
-            if (!role.actions.isRoot() || role.actions.count !== 1)
-              throw new Error(
-                'Wallet creation installed unexpected Owner permissions.',
-              );
-          } else
-            allowance(
-              role.actions,
-              marketAddresses(this.program).mint,
-              BigInt(command.confirmedSlot ?? 0),
-            );
-        }
+        )
+          throw new Error(
+            'Creation receipt does not match the prepared transaction.',
+          );
       }
       saveCommand(this.state, command);
       this.state.selectWallet(command.owner, {

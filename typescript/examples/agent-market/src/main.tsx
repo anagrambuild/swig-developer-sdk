@@ -447,13 +447,12 @@ function UserPortfolio() {
                       disabled={busy}
                       onClick={() =>
                         void run(async () => {
+                          if (pending.kind === 'create') return activate();
                           const account = await connect();
-                          if (pending.kind !== 'create' && pending.config)
+                          if (pending.config)
                             await selectWallet(account, pending.config);
                           await finishCommand(
-                            pending.kind === 'create'
-                              ? await createAppWallet(account)
-                              : await advanceCommand(account, pending.id),
+                            await advanceCommand(account, pending.id),
                             account,
                           );
                         })
