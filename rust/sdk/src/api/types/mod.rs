@@ -47,3 +47,5 @@ pub(crate) mod ramp_prepare_transfer;
 pub(crate) mod ramp_submit_transfer;
 
 pub(crate) mod x402;
+
+pub(crate) mod oracle;

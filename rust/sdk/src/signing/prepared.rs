@@ -6,8 +6,9 @@ use solana_transaction::versioned::VersionedTransaction;
 
 use crate::{ClientSignatureRequest, PreparedTransaction, TransactionSignError, WalletAuthority};
 
-const SWIG_PROGRAM: Pubkey = Pubkey::from_str_const("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
-const SECP256R1_PROGRAM: Pubkey =
+pub(crate) const SWIG_PROGRAM: Pubkey =
+    Pubkey::from_str_const("swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB");
+pub(crate) const SECP256R1_PROGRAM: Pubkey =
     Pubkey::from_str_const("Secp256r1SigVerify1111111111111111111111111");
 const SECP256K1_PAYLOAD_SIZE: usize = 77;
 const SECP256R1_SIGNATURE: Range<usize> = 49..113;

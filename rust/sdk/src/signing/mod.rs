@@ -1,6 +1,6 @@
 mod ed25519_participant;
 mod participant;
-mod prepared;
+pub(crate) mod prepared;
 mod secp256k1_participant;
 mod secp256k1_transaction;
 mod secp256r1_participant;

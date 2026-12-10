@@ -29,7 +29,10 @@ pub use config::{
     ClientConfig, ClientError, HttpConfig, RampConfig, RampEnvironment, RetryOptions,
 };
 pub use oracle::{
-    micro_usd_to_usd, remaining_oracle_budget, usd_to_micro_usd, InvalidUsdAmount, OracleBudget,
+    attach_oracle_quote, decode_swig_oracle_failure, micro_usd_to_usd, remaining_oracle_budget,
+    usd_to_micro_usd, AttachOracleQuoteError, GetOracleQuoteArgs, GetOracleQuoteError,
+    InvalidUsdAmount, OracleBudget, OracleChargeError, OracleQuote, OracleQuotePrice,
+    SwigOracleFailure,
 };
 pub use participants::{
     CompileParticipantSetApprovalsArgs, CompileParticipantSetApprovalsError,
@@ -204,6 +207,10 @@ mod ramp_submit_transfer_tests;
 #[cfg(test)]
 #[path = "../tests/x402/support.rs"]
 mod x402_test_support;
+
+#[cfg(test)]
+#[path = "../tests/oracle/support.rs"]
+mod oracle_test_support;
 
 #[cfg(test)]
 #[path = "../tests/x402/requirements.rs"]
