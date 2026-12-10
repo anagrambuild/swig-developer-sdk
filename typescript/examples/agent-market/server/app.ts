@@ -1,6 +1,5 @@
 import { PublicKey } from '@solana/web3.js';
 import { SwigDeveloperSdkError } from '@swig-wallet/developer-sdk';
-import bs58 from 'bs58';
 import express, {
   type NextFunction,
   type Request,
@@ -47,13 +46,13 @@ export function createApp(
       throw new AppError(
         401,
         'LOGIN_REQUIRED',
-        'Connect Phantom and approve the sign-in message.',
+        'Connect Phantom to select your portfolio.',
       );
     if (request.headers['x-swig-owner'] !== owner)
       throw new AppError(
         409,
         'OWNER_CHANGED',
-        'The signed-in account changed. Reconnect Phantom before continuing.',
+        'The connected account changed. Reconnect Phantom before continuing.',
       );
     return owner;
   }
@@ -96,7 +95,7 @@ export function createApp(
     });
   });
 
-  app.post('/api/auth/challenge', (req, res) => {
+  app.post('/api/connection', (req, res) => {
     const { publicKey } = z
       .object({ publicKey: z.string().min(32).max(44) })
       .strict()
@@ -108,26 +107,8 @@ export function createApp(
         'INVALID_OWNER',
         'Use a Phantom signing account.',
       );
-    const challenge = state.issueChallenge(owner.toBase58(), origin);
-    res.cookie('swig_challenge', challenge.id, {
-      httpOnly: true,
-      sameSite: 'strict',
-      maxAge: 300_000,
-      path: '/api/auth',
-    });
-    res.json({ message: challenge.message });
-  });
-
-  app.post('/api/auth/session', (req, res) => {
-    const { signature } = z
-      .object({ signature: z.string().min(64).max(90) })
-      .strict()
-      .parse(req.body);
-    const session = state.authenticate(
-      cookie(req, 'swig_challenge'),
-      bs58.decode(signature),
-    );
-    res.clearCookie('swig_challenge', { path: '/api/auth' });
+    state.logout(cookie(req, 'swig_session'));
+    const session = state.connect(owner.toBase58());
     res.cookie('swig_session', session.token, {
       httpOnly: true,
       sameSite: 'strict',
@@ -279,7 +260,7 @@ export function createApp(
     const body = z
       .object({
         agent: z.number().int().min(0).max(2),
-        kind: z.enum(['grant', 'join', 'revoke']),
+        kind: z.enum(['grant', 'join', 'revoke', 'revoke-manager']),
       })
       .strict()
       .parse(req.body);
@@ -341,7 +322,7 @@ export function createApp(
       throw new AppError(
         404,
         'NOT_FOUND',
-        'This transaction does not belong to the signed-in owner.',
+        'This transaction does not belong to the connected owner.',
       );
     if (
       (command.kind === 'trade' || command.kind === 'probe') &&

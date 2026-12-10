@@ -21,6 +21,8 @@ import {
   ReservationV1,
   createEd25519AuthorityInfo,
   getAddAuthorityInstructions,
+  getCreateSwigInstructionBuilder,
+  findSwigPda,
 } from '@swig-wallet/classic';
 import { SwigClient } from '@swig-wallet/developer-sdk';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -31,6 +33,8 @@ import {
   getActionHeaderDecoder,
   getTokenRecurringLimitDecoder,
   type TokenRecurringLimit,
+  getCreateV1InstructionDataCodec,
+  SwigInstructionDiscriminator,
 } from '@swig-wallet/coder';
 import {
   AGENT_BUDGET,
@@ -142,6 +146,7 @@ export class TradingDesk {
     readonly policyId = '',
     readonly walletTemplateId = '',
     readonly roleTemplateIds?: readonly string[],
+    readonly manager?: Keypair,
   ) {
     state.db.exec(
       'CREATE TABLE IF NOT EXISTS agent_settings (owner TEXT NOT NULL, agent INTEGER NOT NULL, paused INTEGER NOT NULL, PRIMARY KEY(owner, agent))',
@@ -149,18 +154,51 @@ export class TradingDesk {
   }
 
   async create(owner: string): Promise<Command> {
-    if (!this.client || !this.walletTemplateId)
+    if (!this.client || !this.walletTemplateId || !this.manager)
       throw new Error(
         'Select your saved workshop wallet policy through Swig MCP and run setup.',
       );
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
+    const manager = this.manager;
     const existing = this.state.appWallet(owner);
     if (existing) {
       const command = getCommand(this.state, owner, existing.creationId);
       if (!command)
         throw new Error('The saved wallet creation receipt is missing.');
-      if (command.status !== 'rejected') return command;
+      // An old, unsigned Owner-first plan can be retired before switching to
+      // Manager setup. Submitted transactions always keep their original receipt.
+      if (
+        command.status === 'sign' &&
+        existing.setup.template.initialRole.name !== 'Manager'
+      ) {
+        const tx = VersionedTransaction.deserialize(
+          Buffer.from(command.transaction, 'base64'),
+        );
+        if (
+          tx.signatures.some((signature) =>
+            signature.some((byte) => byte !== 0),
+          )
+        )
+          throw new Error(
+            'Resume the signed wallet creation before changing its policy.',
+          );
+        if (
+          await this.rpc.getAccountInfo(
+            new PublicKey(existing.config),
+            'finalized',
+          )
+        )
+          throw new Error(
+            'The original wallet exists. Recover its saved creation before continuing.',
+          );
+        saveCommand(this.state, {
+          ...command,
+          status: 'rejected',
+          message:
+            'Unsigned Owner-first setup replaced by the selected Manager policy.',
+        });
+      } else if (command.status !== 'rejected') return command;
       if (
         await this.rpc.getAccountInfo(
           new PublicKey(existing.config),
@@ -189,25 +227,30 @@ export class TradingDesk {
     const authorities = [
       {
         roleTemplateId: template.initialRole.id,
-        authority: { ed25519: { publicKey: owner } },
+        authority: {
+          ed25519: { publicKey: this.manager.publicKey.toBase58() },
+        },
       },
       ...template.additionalRoles.map((role, i) => {
-        const key = this.keys[i];
-        if (!key || key.publicKey.toBase58() === owner)
+        const publicKey =
+          i === 0 ? owner : this.keys[i - 1]?.publicKey.toBase58();
+        if (!publicKey)
           throw new Error(
             'Each agent must have its own server key, distinct from the owner.',
           );
         return {
           roleTemplateId: role.id,
-          authority: { ed25519: { publicKey: key.publicKey.toBase58() } },
+          authority: { ed25519: { publicKey } },
         };
       }),
     ];
     if (
       new Set(authorities.map((binding) => binding.authority.ed25519.publicKey))
-        .size !== 4
+        .size !== 5
     )
-      throw new Error('Owner and agent signing keys must be distinct.');
+      throw new Error(
+        'Owner, Manager and agent signing keys must be distinct.',
+      );
     const payer = await this.client.paymaster.getBalance({
       network: 'devnet',
       kind: 'api',
@@ -240,6 +283,7 @@ export class TradingDesk {
     if (
       JSON.stringify(created.templateSetup.template) !==
         JSON.stringify(template) ||
+      created.templateSetup.authorities.length !== authorities.length ||
       authorities.some(
         (expected) =>
           !created.templateSetup?.authorities.some(
@@ -254,19 +298,101 @@ export class TradingDesk {
       throw new Error(
         'The wallet policy or its authority bindings changed during preparation.',
       );
-    const tx = VersionedTransaction.deserialize(
+    const preparedTx = VersionedTransaction.deserialize(
       Buffer.from(prepared.transaction, 'base64'),
     );
+    const required = preparedTx.message.staticAccountKeys.slice(
+      0,
+      preparedTx.message.header.numRequiredSignatures,
+    );
     if (
-      tx.message.header.numRequiredSignatures !== 1 ||
-      tx.message.staticAccountKeys[0]?.toBase58() !== payer.address ||
-      tx.signatures.some((signature) => signature.some((byte) => byte !== 0))
+      required[0]?.toBase58() !== payer.address ||
+      required.some(
+        (key) =>
+          key.toBase58() !== payer.address && !key.equals(manager.publicKey),
+      ) ||
+      preparedTx.signatures.some((signature) =>
+        signature.some((byte) => byte !== 0),
+      )
     )
       throw new Error(
-        'Expected an unsigned, paymaster-sponsored creation transaction.',
+        'Wallet creation must be unsigned and require only the paymaster and backend Manager.',
+      );
+    const preparedInstructions = TransactionMessage.decompile(
+      preparedTx.message,
+    ).instructions;
+    const creation = preparedInstructions.find(
+      (instruction) =>
+        instruction.programId.toBase58() === SWIG_PROGRAM_ADDRESS_STRING &&
+        instruction.data.length >= 2 &&
+        instruction.data.readUInt16LE(0) ===
+          SwigInstructionDiscriminator.CreateV1,
+    );
+    if (!creation)
+      throw new Error(
+        'The prepared transaction has no Swig creation instruction.',
+      );
+    const decoded = getCreateV1InstructionDataCodec().decoder.decode(
+      creation.data,
+    );
+    const id = Uint8Array.from(decoded.id);
+    const config = findSwigPda(id);
+    const managerActions = Actions.set().manageAuthority().get();
+    // Build exactly the saved policy, including its additional roles, atomically.
+    // Hosted preparation may append a project role that is not in this template.
+    const builder = getCreateSwigInstructionBuilder({
+      payer: new PublicKey(payer.address),
+      swigAddress: config,
+      id,
+      authorityInfo: createEd25519AuthorityInfo(this.manager.publicKey),
+      actions: managerActions,
+      options: {},
+    });
+    for (const [index, role] of template.additionalRoles.entries()) {
+      const binding = authorities[index + 1];
+      if (!binding) throw new Error('Missing policy authority.');
+      const actions =
+        role.name === 'Owner'
+          ? Actions.set().all().get()
+          : Actions.set()
+              .programAll()
+              .tokenRecurringLimit({
+                mint,
+                recurringAmount: AGENT_BUDGET,
+                window: WINDOW,
+              })
+              .get();
+      builder.addAuthority(
+        createEd25519AuthorityInfo(
+          new PublicKey(binding.authority.ed25519.publicKey),
+        ),
+        actions,
+      );
+    }
+    const instructions = await builder.getInstructions();
+    const expectedCreation = instructions[0];
+    if (
+      !expectedCreation ||
+      !creation.data.equals(expectedCreation.data) ||
+      config.toBase58() !== created.wallet.swigConfigAddress ||
+      expectedCreation.keys[2]?.pubkey.toBase58() !==
+        created.wallet.walletAddress
+    )
+      throw new Error(
+        'The prepared creation does not match the Manager policy.',
       );
     const blockhash = await this.rpc.getLatestBlockhash('confirmed');
-    tx.message.recentBlockhash = blockhash.blockhash;
+    const tx = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: new PublicKey(payer.address),
+        recentBlockhash: blockhash.blockhash,
+        instructions: [
+          ComputeBudgetProgram.setComputeUnitLimit({ units: 500_000 }),
+          ...instructions,
+        ],
+      }).compileToV0Message(),
+    );
+    tx.sign([this.manager]);
     const command: Command = {
       id: randomUUID(),
       owner,
@@ -276,7 +402,8 @@ export class TradingDesk {
       config: created.wallet.swigConfigAddress,
       status: 'submit',
       transaction: Buffer.from(tx.serialize()).toString('base64'),
-      message: 'Creating your application wallet from the saved policy.',
+      message:
+        'Creating your wallet and installing Owner, Scout, Sage and Spark with the backend Manager.',
       createdAt: Date.now(),
       lastValidBlockHeight: blockhash.lastValidBlockHeight,
     };
@@ -407,10 +534,17 @@ export class TradingDesk {
     return selected;
   }
 
-  private async readWallet(owner: string, config: PublicKey): Promise<Swig> {
+  private async readWallet(
+    owner: string,
+    config: PublicKey,
+    minimumSlot = 0,
+  ): Promise<Swig> {
     const info = await this.rpc.getAccountInfo(config, {
       commitment: 'confirmed',
-      minContextSlot: confirmedSlot(this.state, owner, config.toBase58()),
+      minContextSlot: Math.max(
+        minimumSlot,
+        confirmedSlot(this.state, owner, config.toBase58()),
+      ),
     });
     if (
       !info?.owner.equals(new PublicKey(SWIG_PROGRAM_ADDRESS_STRING)) ||
@@ -489,6 +623,34 @@ export class TradingDesk {
             ['sign', 'submit', 'confirm'].includes(command.status),
         )
       : [];
+    const application = owner ? this.state.appWallet(owner) : null;
+    const installedAtCreation =
+      application?.config === selected?.config &&
+      application?.setup.template.initialRole.name === 'Manager';
+    const managerBinding = installedAtCreation
+      ? application?.setup.authorities.find(
+          (binding) =>
+            binding.roleTemplateId ===
+            application.setup.template.initialRole.id,
+        )
+      : undefined;
+    const managerRoles =
+      managerBinding && swig
+        ? swig.findRolesByEd25519SignerPk(
+            new PublicKey(managerBinding.authority.ed25519.publicKey),
+          )
+        : [];
+    if (
+      managerRoles.length > 1 ||
+      managerRoles.some(
+        (role) =>
+          role.authority.type !== AuthorityType.Ed25519 ||
+          !Buffer.from(role.actions.bytes()).equals(
+            Buffer.from(Actions.set().manageAuthority().get().bytes()),
+          ),
+      )
+    )
+      throw new Error('The on-chain Manager policy has changed.');
     const roles = agents.map((agent) => {
       const key = this.keys[agent.id];
       if (!key) throw new Error('Agent keys are missing. Run npm run setup.');
@@ -513,7 +675,7 @@ export class TradingDesk {
           ? wallet?.shares
             ? ('ready' as const)
             : ('unfunded' as const)
-          : history?.previouslyGranted
+          : history?.previouslyGranted || installedAtCreation
             ? ('revoked' as const)
             : ('inactive' as const),
         roleId: role?.id ?? null,
@@ -539,6 +701,12 @@ export class TradingDesk {
         history: board.history,
       },
       wallet,
+      manager: managerBinding
+        ? {
+            publicKey: managerBinding.authority.ed25519.publicKey,
+            roleId: managerRoles[0]?.id ?? null,
+          }
+        : null,
       agents: roles,
       activity: commands.map(
         ({ transaction: _privatePayload, ...command }) => command,
@@ -586,7 +754,23 @@ export class TradingDesk {
     if (!(await getSwigWalletAddress(swig)).equals(wallet))
       throw new Error('Wallet address mismatch.');
     const root = managingRole(swig, owner);
-    const matching = swig.findRolesByEd25519SignerPk(key.publicKey);
+    const application = this.state.appWallet(owner);
+    const managerBinding =
+      application?.config === selected.config &&
+      application.setup.template.initialRole.name === 'Manager'
+        ? application.setup.authorities.find(
+            (binding) =>
+              binding.roleTemplateId ===
+              application.setup.template.initialRole.id,
+          )
+        : undefined;
+    if (kind === 'revoke-manager' && !managerBinding)
+      throw new Error('This wallet has no application Manager.');
+    const target =
+      kind === 'revoke-manager' && managerBinding
+        ? new PublicKey(managerBinding.authority.ed25519.publicKey)
+        : key.publicKey;
+    const matching = swig.findRolesByEd25519SignerPk(target);
     if (
       matching.length > 1 ||
       matching.some((role) => role.authority.type !== AuthorityType.Ed25519)
@@ -602,11 +786,12 @@ export class TradingDesk {
         throw new Error('Owner and agent keys must differ.');
     } else {
       if (!role) throw new Error('The agent role is no longer available.');
-      allowance(
-        role.actions,
-        mint,
-        BigInt(await this.rpc.getSlot('confirmed')),
-      );
+      if (kind !== 'revoke-manager')
+        allowance(
+          role.actions,
+          mint,
+          BigInt(await this.rpc.getSlot('confirmed')),
+        );
     }
     const payerInfo = await this.client.paymaster.getBalance({
       network: 'devnet',
@@ -617,12 +802,15 @@ export class TradingDesk {
     const payer = new PublicKey(payerInfo.address);
     let instructions;
     let order: Command['order'];
-    const ownerApproval = kind === 'grant' || kind === 'revoke';
+    const ownerApproval =
+      kind === 'grant' || kind === 'revoke' || kind === 'revoke-manager';
     if (kind === 'grant') {
       const application = this.state.appWallet(owner);
       const savedRole =
         application?.config === selected.config
-          ? application.setup.template.additionalRoles[agent]
+          ? application.setup.template.additionalRoles.find(
+              (role) => role.name === agents[agent]?.name,
+            )
           : undefined;
       validateMarketPolicy(
         savedRole ?? (await this.client.roleTemplates.get(this.policyId)),
@@ -654,7 +842,7 @@ export class TradingDesk {
         actions,
         { payer },
       );
-    } else if (kind === 'revoke' && role) {
+    } else if ((kind === 'revoke' || kind === 'revoke-manager') && role) {
       instructions = await getRemoveAuthorityInstructions(
         swig,
         root.id,
@@ -831,6 +1019,8 @@ export class TradingDesk {
       throw new Error('Connect your project with Swig MCP before trading.');
     if ((await this.rpc.getGenesisHash()) !== DEVNET_GENESIS)
       throw new Error('This app only operates on Solana Devnet.');
+    const firstCreationConfirmation =
+      command.kind === 'create' && command.status !== 'confirmed';
     const selected =
       command.kind === 'create'
         ? this.state.appWallet(command.owner)
@@ -946,7 +1136,8 @@ export class TradingDesk {
             ? `Rejected on Devnet: ${JSON.stringify(status.err)}`
             : 'Confirmed on Devnet.',
         };
-        saveCommand(this.state, command);
+        if (command.kind !== 'create' || command.status !== 'confirmed')
+          saveCommand(this.state, command);
       } else if (!status && command.lastValidBlockHeight !== undefined) {
         // Release only after the finalized chain passes this exact blockhash's
         // lifetime, then recheck full signature history.
@@ -977,11 +1168,10 @@ export class TradingDesk {
       command.config &&
       command.wallet
     ) {
-      // Creation establishes only the owner. Agent grants use the retained policy
-      // snapshot and are separately approved after this chain confirmation.
       const wallet = await this.readWallet(
         command.owner,
         new PublicKey(command.config),
+        command.confirmedSlot,
       );
       const root = managingRole(wallet, command.owner);
       if (
@@ -991,6 +1181,56 @@ export class TradingDesk {
         throw new Error(
           'The confirmed application wallet does not match its owner policy.',
         );
+      const application = this.state.appWallet(command.owner);
+      if (
+        firstCreationConfirmation &&
+        application?.setup.template.initialRole.name === 'Manager'
+      ) {
+        if (wallet.roles.length !== 5)
+          throw new Error(
+            'Wallet creation did not install exactly the five saved roles.',
+          );
+        for (const binding of application.setup.authorities) {
+          const roles = wallet.findRolesByEd25519SignerPk(
+            new PublicKey(binding.authority.ed25519.publicKey),
+          );
+          const role = roles[0];
+          const saved = [
+            application.setup.template.initialRole,
+            ...application.setup.template.additionalRoles,
+          ].find((role) => role.id === binding.roleTemplateId);
+          if (
+            roles.length !== 1 ||
+            !role ||
+            !saved ||
+            role.authority.type !== AuthorityType.Ed25519
+          )
+            throw new Error(
+              'Wallet creation installed an unexpected authority.',
+            );
+          if (saved.name === 'Manager') {
+            if (
+              !Buffer.from(role.actions.bytes()).equals(
+                Buffer.from(Actions.set().manageAuthority().get().bytes()),
+              )
+            )
+              throw new Error(
+                'Wallet creation installed unexpected Manager permissions.',
+              );
+          } else if (saved.name === 'Owner') {
+            if (!role.actions.isRoot() || role.actions.count !== 1)
+              throw new Error(
+                'Wallet creation installed unexpected Owner permissions.',
+              );
+          } else
+            allowance(
+              role.actions,
+              marketAddresses(this.program).mint,
+              BigInt(command.confirmedSlot ?? 0),
+            );
+        }
+      }
+      saveCommand(this.state, command);
       this.state.selectWallet(command.owner, {
         config: command.config,
         wallet: command.wallet,

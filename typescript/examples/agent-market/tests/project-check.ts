@@ -9,13 +9,13 @@ import {
   readProjectSettings,
 } from '../server/project';
 
-test('project settings retain the exact policy, all four roles and the chosen port across reads', async () => {
+test('project settings retain the exact policy, all five roles and the chosen port across reads', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'swig-workshop-'));
   const settings = {
     projectId: 'project',
     policyId: 'scout',
     walletTemplateId: 'my-policy',
-    roleTemplateIds: ['owner', 'scout', 'sage', 'spark'],
+    roleTemplateIds: ['manager', 'owner', 'scout', 'sage', 'spark'],
     programId: 'program',
     appOrigin: 'http://localhost:4295',
   };

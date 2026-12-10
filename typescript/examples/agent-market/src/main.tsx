@@ -1,6 +1,5 @@
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { VersionedTransaction } from '@solana/web3.js';
-import bs58 from 'bs58';
 import { Buffer } from 'buffer';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -12,8 +11,7 @@ import {
   fetchDesk,
   fetchConfig,
   logout,
-  challengeOwner,
-  authenticateOwner,
+  connectOwner,
   advanceCommand,
   prepareAction,
   createAppWallet,
@@ -100,7 +98,7 @@ function UserPortfolio() {
     };
   }, [phantom]);
 
-  async function signIn(): Promise<string> {
+  async function connect(): Promise<string> {
     if (phantom.readyState !== 'Installed')
       throw new Error(
         'Install the Phantom browser extension, then reload this page.',
@@ -113,19 +111,9 @@ function UserPortfolio() {
     if (owner.current === publicKey && desk?.owner === publicKey)
       return publicKey;
     const current = generation.current;
-    const challenge = await challengeOwner(publicKey);
-    setNotice('Approve the Devnet sign-in message in Phantom.');
-    const signature = await phantom.signMessage(
-      new TextEncoder().encode(challenge.message),
-    );
-    if (
-      current !== generation.current ||
-      phantom.publicKey?.toBase58() !== publicKey
-    )
-      throw new Error('Phantom account changed. Reconnect before continuing.');
-    const session = await authenticateOwner(bs58.encode(signature));
+    const session = await connectOwner(publicKey);
     if (current !== generation.current || session.owner !== publicKey)
-      throw new Error('Sign-in account mismatch.');
+      throw new Error('Connected account mismatch.');
     owner.current = publicKey;
     await refresh();
     setNotice('Phantom connected.');
@@ -140,7 +128,7 @@ function UserPortfolio() {
     for (let attempt = 0; attempt < 60; attempt++) {
       if (owner.current !== expectedOwner)
         throw new Error(
-          'Account changed. Sign in again to resume the saved action.',
+          'Account changed. Reconnect to resume the saved action.',
         );
       if (command.status === 'confirmed' || command.status === 'rejected') {
         await refresh();
@@ -149,6 +137,10 @@ function UserPortfolio() {
       }
       let signedTransaction: string | undefined;
       if (command.status === 'sign') {
+        if (command.kind === 'create')
+          throw new Error(
+            'Run wallet setup again to replace the unsigned Owner-first creation.',
+          );
         setNotice(
           command.kind === 'grant'
             ? `Approve ${agents[command.agent]?.name} (${command.agent + 1}/3): 250 PLAY per 216,000 slots, any program within that allowance, no SOL spending or authority management.`
@@ -185,6 +177,7 @@ function UserPortfolio() {
     try {
       await action();
     } catch (reason) {
+      setNotice('');
       setError(
         reason instanceof Error && /chain id.*match/i.test(reason.message)
           ? 'Set Phantom to Solana Devnet in Settings → Developer Settings → Testnet Mode, then reconnect.'
@@ -200,25 +193,16 @@ function UserPortfolio() {
   }
 
   async function activate(): Promise<void> {
-    const account = await signIn();
+    const account = await connect();
     if (!(await refresh()).applicationWallet) {
       setNotice(
-        'Creating your app wallet. The project paymaster covers the fees.',
+        'Creating your wallet and roles. Manager signs setup; the project paymaster covers the fees.',
       );
       const creation = await finishCommand(
         await createAppWallet(account),
         account,
       );
       if (creation.status !== 'confirmed') throw new Error(creation.message);
-    }
-    for (const agent of agents) {
-      if ((await refresh()).agents[agent.id]?.state !== 'inactive') continue;
-      setNotice(`Approve ${agent.name} (${agent.id + 1}/3).`);
-      const result = await finishCommand(
-        await prepareAction(account, agent.id, 'grant'),
-        account,
-      );
-      if (result.status !== 'confirmed') throw new Error(result.message);
     }
     const current = await refresh();
     const active = current.agents.find((agent) => agent.state === 'unfunded');
@@ -336,8 +320,9 @@ function UserPortfolio() {
               Your wallet. <span>Agents with a limit.</span>
             </h1>
             <p>
-              Connect Phantom to open your Swig app wallet automatically,
-              approve the three trading agents on-chain, and claim 1,000 PLAY.
+              Connect Phantom to create your wallet with Owner, Manager, Scout,
+              Sage and Spark, then claim 1,000 PLAY. Each trading agent gets 250
+              PLAY per 216,000 slots and no SOL spending.
             </p>
             <button
               className="primary"
@@ -347,8 +332,10 @@ function UserPortfolio() {
               {busy ? 'Setting up your wallet…' : 'Connect Phantom ↗'}
             </button>
             <p className="small muted">
-              Your project paymaster covers the fees. Use Phantom on Devnet.
-              Returning wallets reconnect to their existing portfolio.
+              By connecting, you accept this policy: the backend Manager can
+              grant, broaden and revoke wallet roles until you revoke it. Your
+              project pays the fees. Returning wallets reuse their portfolio;
+              revoked roles stay revoked.
             </p>
             {config && !config.configured && (
               <p className="negative">
@@ -364,8 +351,9 @@ function UserPortfolio() {
                 <span className="eyebrow">WALLET SETUP</span>
                 <h2>Preparing your workshop wallet</h2>
                 <p className="muted">
-                  Your app wallet opens automatically on Devnet. Phantom will
-                  ask you to approve the trading agents.
+                  Manager installs Owner and all three agents during wallet
+                  creation. Your project pays the fees; no Phantom transaction
+                  approval is needed.
                 </p>
                 <ol className="setup-steps">
                   <li className={`setup-step ${step1}`}>
@@ -395,18 +383,18 @@ function UserPortfolio() {
                       {agentsApproved ? '✓' : '2'}
                     </span>
                     <div>
-                      <strong>Approve trading agents</strong>
+                      <strong>Install wallet roles</strong>
                       <p>
                         {agentsApproved
                           ? `${approvedCount} of 3 agents approved. Revoked agents stay revoked.`
-                          : `Approve Scout, Sage and Spark in Phantom. Each gets 250 PLAY per 216,000 slots and no SOL access. ${approvedCount} of 3 approved.`}
+                          : `Manager installs Owner, Scout, Sage and Spark during creation. Each agent gets 250 PLAY per 216,000 slots and no SOL access. ${approvedCount} of 3 approved.`}
                       </p>
                     </div>
                     <span className="step-tag">
                       {agentsApproved
                         ? 'Done'
                         : step2 === 'active' && busy
-                          ? 'Check Phantom'
+                          ? 'Automatic'
                           : 'Next'}
                     </span>
                   </li>
@@ -459,11 +447,13 @@ function UserPortfolio() {
                       disabled={busy}
                       onClick={() =>
                         void run(async () => {
-                          const account = await signIn();
+                          const account = await connect();
                           if (pending.kind !== 'create' && pending.config)
                             await selectWallet(account, pending.config);
                           await finishCommand(
-                            await advanceCommand(account, pending.id),
+                            pending.kind === 'create'
+                              ? await createAppWallet(account)
+                              : await advanceCommand(account, pending.id),
                             account,
                           );
                         })
@@ -477,7 +467,7 @@ function UserPortfolio() {
                         disabled={busy}
                         onClick={() =>
                           void run(async () => {
-                            const account = await signIn();
+                            const account = await connect();
                             await cancelApproval(account, pending.id);
                           })
                         }
@@ -490,6 +480,47 @@ function UserPortfolio() {
               </div>
             )}
             {desk.applicationWallet && <Portfolio desk={desk} />}
+            {desk.manager && (
+              <section
+                className="surface permissions"
+                aria-labelledby="manager-title"
+              >
+                <div className="section-heading">
+                  <h2 id="manager-title">Manager access</h2>
+                  <span>
+                    {desk.manager.roleId === null ? 'Revoked' : 'Active'}
+                  </span>
+                </div>
+                <p>
+                  Manager can grant, broaden and revoke wallet roles. It remains
+                  until you revoke it. Removing Manager leaves your Owner and
+                  existing agent roles in place.
+                </p>
+                <p className="small muted">
+                  <code>
+                    {desk.manager.publicKey.slice(0, 8)}…
+                    {desk.manager.publicKey.slice(-8)}
+                  </code>
+                </p>
+                <button
+                  className="revoke"
+                  disabled={busy || !!pending || desk.manager.roleId === null}
+                  onClick={() =>
+                    void run(async () => {
+                      const account = await connect();
+                      await finishCommand(
+                        await prepareAction(account, 0, 'revoke-manager'),
+                        account,
+                      );
+                    })
+                  }
+                >
+                  {desk.manager.roleId === null
+                    ? 'Manager revoked'
+                    : 'Revoke Manager'}
+                </button>
+              </section>
+            )}
             {desk.applicationWallet && (
               <section className="surface permissions">
                 <div className="section-heading">
@@ -528,7 +559,7 @@ function UserPortfolio() {
                         disabled={busy || !!pending}
                         onClick={() =>
                           void run(async () => {
-                            const account = await signIn();
+                            const account = await connect();
                             await finishCommand(
                               await prepareAction(account, role.id, 'revoke'),
                               account,

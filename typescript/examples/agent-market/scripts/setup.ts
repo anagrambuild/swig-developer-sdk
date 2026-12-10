@@ -1,5 +1,5 @@
 import { Keypair } from '@solana/web3.js';
-import { mkdir, readFile, writeFile, open } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, open, chmod } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { agents } from '../src/assets';
 import { SwigClient } from '@swig-wallet/developer-sdk';
@@ -39,8 +39,12 @@ const appOrigin = appOriginSchema.parse(
 
 process.umask(0o077);
 await mkdir('.local', { recursive: true, mode: 0o700 });
-for (const agent of agents) {
-  const path = `.local/agent-${agent.id}.json`;
+await chmod('.local', 0o700);
+for (const agent of [
+  { name: 'Manager', file: 'manager' },
+  ...agents.map((agent) => ({ name: agent.name, file: `agent-${agent.id}` })),
+]) {
+  const path = `.local/${agent.file}.json`;
   let key: Keypair;
   try {
     key = Keypair.fromSecretKey(
@@ -55,6 +59,7 @@ for (const agent of agents) {
       mode: 0o600,
     });
   }
+  await chmod(path, 0o600);
   console.log(`${agent.name}: ${key.publicKey.toBase58()}`);
 }
 if (process.env.SWIG_API_KEY) {
@@ -93,9 +98,11 @@ if (process.env.SWIG_API_KEY) {
     client,
     selectedId,
     mint,
-    saved?.walletTemplateId === selectedId ? saved.roleTemplateIds : undefined,
+    !values['wallet-template-id'] && saved?.walletTemplateId === selectedId
+      ? saved.roleTemplateIds
+      : undefined,
   );
-  const policyId = existing.additionalRoles[0]?.id;
+  const policyId = existing.additionalRoles[1]?.id;
   if (!policyId) throw new Error('Missing Scout role template.');
   const settingsFile = await open('.local/project.json', 'a+', 0o600);
   try {
@@ -118,7 +125,7 @@ if (process.env.SWIG_API_KEY) {
     await settingsFile.close();
   }
   console.log(
-    `Project ${project.organizationId}. Wallet policy ${existing.id}. Agent roles ${existing.additionalRoles.map((role) => role.id).join(', ')}.`,
+    `Project ${project.organizationId}. Wallet policy ${existing.id}. Additional roles ${existing.additionalRoles.map((role) => role.id).join(', ')}.`,
   );
 } else
   throw new Error(

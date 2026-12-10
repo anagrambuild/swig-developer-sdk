@@ -13,7 +13,6 @@ export const configSchema = z.object({
   agentPublicKeys: z.array(z.string()).length(3),
   programId: z.string(),
 });
-export const challengeSchema = z.object({ message: z.string() });
 export const loginSchema = z.object({ owner: z.string() });
 export const walletSchema = z.object({
   wallet: z.string(),
@@ -26,7 +25,15 @@ const activitySchema = z.object({
   config: z.string().optional(),
   wallet: z.string().optional(),
   agent: z.number().int().min(0).max(2),
-  kind: z.enum(['create', 'grant', 'join', 'trade', 'probe', 'revoke']),
+  kind: z.enum([
+    'create',
+    'grant',
+    'join',
+    'trade',
+    'probe',
+    'revoke',
+    'revoke-manager',
+  ]),
   status: z.enum(['sign', 'submit', 'confirm', 'confirmed', 'rejected']),
   message: z.string(),
   limitRejected: z.boolean().optional(),
@@ -44,6 +51,9 @@ export const commandSchema = activitySchema.extend({ transaction: z.string() });
 export type Command = z.infer<typeof commandSchema>;
 export const deskSchema = z.object({
   owner: z.string().nullable(),
+  manager: z
+    .object({ publicKey: z.string(), roleId: z.number().nullable() })
+    .nullable(),
   applicationWallet: z.boolean(),
   slot: z.number(),
   program: z.string(),

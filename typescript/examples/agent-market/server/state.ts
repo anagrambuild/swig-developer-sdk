@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { verifyEd25519 } from './security';
 
 export const selectedWalletSchema = z.object({
   wallet: z.string(),
@@ -16,6 +15,7 @@ const roleSnapshot = z.object({
   permissions: z.array(
     z.discriminatedUnion('type', [
       z.object({ type: z.literal('all') }),
+      z.object({ type: z.literal('manageAuthority') }),
       z.object({ type: z.literal('programAll') }),
       z.object({
         type: z.literal('tokenRecurringLimit'),
@@ -35,7 +35,7 @@ export const appWalletSchema = selectedWalletSchema.extend({
       name: z.string(),
       description: z.string(),
       initialRole: roleSnapshot,
-      additionalRoles: z.array(roleSnapshot).length(3),
+      additionalRoles: z.array(roleSnapshot).min(3).max(4),
     }),
     authorities: z
       .array(
@@ -44,7 +44,8 @@ export const appWalletSchema = selectedWalletSchema.extend({
           authority: z.object({ ed25519: z.object({ publicKey: z.string() }) }),
         }),
       )
-      .length(4),
+      .min(4)
+      .max(5),
   }),
 });
 export type AppWallet = z.infer<typeof appWalletSchema>;
@@ -56,7 +57,6 @@ export class DemoState {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, owner TEXT NOT NULL, message TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS attempts (owner TEXT NOT NULL, agent INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner, agent));
       CREATE TABLE IF NOT EXISTS selected_wallets (owner TEXT PRIMARY KEY, wallet TEXT NOT NULL, config TEXT NOT NULL);
@@ -73,52 +73,19 @@ export class DemoState {
         AND json_extract(attempts.data, '$.walletAddress') IS NOT NULL AND json_extract(attempts.data, '$.swigConfigAddress') IS NOT NULL)`);
   }
 
-  issueChallenge(
-    owner: string,
-    origin: string,
-  ): { id: string; message: string } {
-    this.db.prepare('DELETE FROM challenges WHERE expires < ?').run(Date.now());
-    const id = randomBytes(32).toString('hex');
-    const message = `${new URL(origin).host} wants you to sign in with your Solana account:\n${owner}\n\nSign in to your Devnet practice desk. Each of three agents can spend up to 250 PLAY per 216000-slot window (about 24 hours). PLAY and shares are fictional. No SOL spending allowance is granted.\n\nURI: ${origin}\nVersion: 1\nChain ID: solana:devnet\nNonce: ${id}\nIssued At: ${new Date().toISOString()}`;
-    this.db
-      .prepare('INSERT INTO challenges VALUES (?, ?, ?, ?)')
-      .run(id, owner, message, Date.now() + 300_000);
-    return { id, message };
-  }
-
-  authenticate(
-    id: string,
-    signature: Uint8Array,
-  ): { token: string; owner: string } {
-    // DELETE RETURNING consumes even a rejected proof; the next attempt needs a fresh challenge.
-    const row = z
-      .object({ owner: z.string(), message: z.string(), expires: z.number() })
-      .safeParse(
-        this.db
-          .prepare(
-            'DELETE FROM challenges WHERE id = ? RETURNING owner, message, expires',
-          )
-          .get(id),
-      );
-    if (
-      !row.success ||
-      row.data.expires < Date.now() ||
-      !verifyEd25519(row.data.owner, Buffer.from(row.data.message), signature)
-    ) {
-      throw new Error(
-        'Login proof is invalid, expired or already used. Connect Phantom again.',
-      );
-    }
+  // This loopback workshop session selects a public portfolio. It is not proof
+  // of ownership; every owner authority change still needs its transaction signature.
+  connect(owner: string): { token: string; owner: string } {
     const token = randomBytes(32).toString('hex');
     this.db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
     this.db
       .prepare('INSERT INTO sessions VALUES (?, ?, ?)')
       .run(
         createHash('sha256').update(token).digest('hex'),
-        row.data.owner,
+        owner,
         Date.now() + 3_600_000,
       );
-    return { token, owner: row.data.owner };
+    return { token, owner };
   }
 
   sessionOwner(token: string): string | null {

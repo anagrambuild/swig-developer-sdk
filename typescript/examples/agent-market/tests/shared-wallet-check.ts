@@ -23,7 +23,7 @@ import { getSwigCodec } from '@swig-wallet/coder';
 import { SwigClient } from '@swig-wallet/developer-sdk';
 import { z } from 'zod';
 import { TradingDesk, managingRole, allowance } from '../server/desk';
-import { DemoState } from '../server/state';
+import { DemoState, type AppWallet } from '../server/state';
 import {
   saveCommand,
   getCommand,
@@ -560,4 +560,230 @@ test('production builders add the exact agent policy and revoke only its role on
     '/paymaster/balance',
   ]);
   state.db.close();
+});
+
+test('Owner revokes Manager with its signature; returning wallets never reinstall a revoked Manager or agent', async () => {
+  const owner = Keypair.generate(),
+    manager = Keypair.generate(),
+    sponsor = Keypair.generate();
+  const config = Keypair.generate().publicKey,
+    program = Keypair.generate().publicKey;
+  const keys = Array.from({ length: 3 }, () => Keypair.generate());
+  const mint = marketAddresses(program).mint;
+  const actions = Actions.set()
+    .programAll()
+    .tokenRecurringLimit({
+      mint,
+      recurringAmount: AGENT_BUDGET,
+      window: WINDOW,
+    })
+    .get();
+  let roles = [
+    {
+      key: manager.publicKey,
+      id: 0,
+      actions: Actions.set().manageAuthority().get(),
+    },
+    { key: owner.publicKey, id: 7, actions: Actions.set().all().get() },
+    ...keys.map((key, i) => ({ key: key.publicKey, id: i + 8, actions })),
+  ];
+  const market = Buffer.alloc(MARKET_SIZE);
+  market.write('SWIGMKT1');
+  for (let i = 0; i < 10; i++) {
+    market.writeBigUInt64LE(10_000_000n, 16 + i * 8);
+    market.writeBigUInt64LE(10_000_000n, 96 + i * 8);
+  }
+  const rpc = rpcFor((method) => {
+    if (method === 'getGenesisHash') return DEVNET_GENESIS;
+    if (method === 'getSignatureStatuses')
+      return {
+        context: { slot: 100 },
+        value: [
+          {
+            slot: 100,
+            confirmations: 1,
+            err: null,
+            confirmationStatus: 'confirmed',
+          },
+        ],
+      };
+    if (method === 'getAccountInfo')
+      return { context: { slot: 100 }, value: account(walletData(roles)) };
+    if (method === 'getMultipleAccounts')
+      return {
+        context: { slot: 100 },
+        value: [
+          account(market, program.toBase58()),
+          null,
+          null,
+          null,
+          account(walletData(roles)),
+        ],
+      };
+    if (method === 'getLatestBlockhash')
+      return {
+        context: { slot: 100 },
+        value: {
+          blockhash: Keypair.generate().publicKey.toBase58(),
+          lastValidBlockHeight: 200,
+        },
+      };
+    if (method === 'isBlockhashValid')
+      return { context: { slot: 100 }, value: true };
+    throw new Error(`Unexpected RPC ${method}`);
+  });
+  let sponsorships = 0;
+  const client = new SwigClient({
+    apiKey: 'test-only',
+    retryOptions: { maxRetries: 0 },
+    fetch: async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/paymaster/balance')
+        return Response.json({
+          configured: true,
+          address: sponsor.publicKey.toBase58(),
+          balanceLamports: '1000000',
+          kind: 'PAYMASTER_KIND_API',
+        });
+      sponsorships++;
+      throw new Error('Sponsorship must require Owner approval');
+    },
+  });
+  const state = new DemoState(':memory:');
+  const managerRole: AppWallet['setup']['template']['initialRole'] = {
+    id: 'manager',
+    name: 'Manager',
+    keySource: 'atCreation',
+    permissions: [{ type: 'manageAuthority' }],
+  };
+  const ownerRole: AppWallet['setup']['template']['initialRole'] = {
+    id: 'owner',
+    name: 'Owner',
+    keySource: 'atCreation',
+    permissions: [{ type: 'all' }],
+  };
+  const template: AppWallet['setup']['template'] = {
+    id: 'template',
+    name: 'Workshop',
+    description: '',
+    initialRole: managerRole,
+    additionalRoles: [
+      ownerRole,
+      ...['Scout', 'Sage', 'Spark'].map((name) => ({
+        id: name,
+        name,
+        keySource: 'atCreation' as const,
+        permissions: [
+          { type: 'programAll' as const },
+          {
+            type: 'tokenRecurringLimit' as const,
+            mint: mint.toBase58(),
+            recurringAmount: String(AGENT_BUDGET),
+            window: String(WINDOW),
+          },
+        ],
+      })),
+    ],
+  };
+  const command: Command = {
+    id: randomUUID(),
+    owner: owner.publicKey.toBase58(),
+    agent: 0,
+    kind: 'create',
+    wallet: config.toBase58(),
+    config: config.toBase58(),
+    status: 'confirmed',
+    transaction: '',
+    message: 'Created',
+    createdAt: 1,
+  };
+  state.saveAppWallet({
+    owner: command.owner,
+    creationId: command.id,
+    wallet: config.toBase58(),
+    config: config.toBase58(),
+    setup: {
+      template,
+      authorities: [manager, owner, ...keys].map((key, i) => ({
+        roleTemplateId: [managerRole, ...template.additionalRoles][i]?.id ?? '',
+        authority: { ed25519: { publicKey: key.publicKey.toBase58() } },
+      })),
+    },
+  });
+  saveCommand(state, command);
+  state.selectWallet(command.owner, {
+    wallet: config.toBase58(),
+    config: config.toBase58(),
+  });
+  const desk = new TradingDesk(
+    client,
+    rpc,
+    program,
+    state,
+    keys,
+    'Scout',
+    template.id,
+    undefined,
+    manager,
+  );
+  try {
+    const confirming = {
+      ...command,
+      status: 'confirm' as const,
+      signature: 'creation-receipt',
+    };
+    saveCommand(state, confirming);
+    const completeRoles = roles;
+    roles = roles.slice(0, 4);
+    await assert.rejects(
+      desk.advance(confirming),
+      /exactly the five saved roles/,
+    );
+    assert.equal(
+      getCommand(state, command.owner, command.id)?.status,
+      'confirm',
+    );
+    roles = completeRoles;
+    assert.equal((await desk.advance(confirming)).status, 'confirmed');
+    assert.equal(
+      getCommand(state, command.owner, command.id)?.status,
+      'confirmed',
+    );
+    const removal = await desk.prepare(command.owner, 0, 'revoke-manager');
+    assert.equal(removal.status, 'sign');
+    const tx = VersionedTransaction.deserialize(
+      Buffer.from(removal.transaction, 'base64'),
+    );
+    assert.deepEqual(
+      tx.message.staticAccountKeys
+        .slice(0, tx.message.header.numRequiredSignatures)
+        .map(String),
+      [sponsor.publicKey, owner.publicKey].map(String),
+    );
+    const instruction = TransactionMessage.decompile(tx.message)
+      .instructions[1];
+    assert.ok(instruction);
+    assert.equal(instruction.data.readUInt32LE(8), 7);
+    assert.equal(instruction.data.readUInt32LE(12), 0);
+    assert.deepEqual(await desk.advance(removal), removal);
+    await assert.rejects(
+      desk.advance(removal, removal.transaction),
+      /Owner signature does not match/,
+    );
+    assert.equal(sponsorships, 0);
+    saveCommand(state, { ...removal, status: 'confirmed' });
+    roles = roles.filter((role) => role.id !== 0 && role.id !== 9);
+    const returning = await desk.create(command.owner);
+    assert.equal(returning.id, command.id);
+    await desk.advance(returning);
+    const snapshot = await desk.snapshot(command.owner);
+    assert.equal(snapshot.manager?.roleId, null);
+    assert.deepEqual(
+      snapshot.agents.map((agent) => agent.state),
+      ['unfunded', 'revoked', 'unfunded'],
+    );
+    assert.equal(sponsorships, 0);
+  } finally {
+    state.db.close();
+  }
 });

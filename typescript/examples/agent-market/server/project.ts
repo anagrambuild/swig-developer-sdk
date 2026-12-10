@@ -19,7 +19,7 @@ const projectSettingsSchema = z.object({
   walletTemplateId: z.string(),
   programId: z.string(),
   appOrigin: appOriginSchema.default(defaultAppOrigin),
-  roleTemplateIds: z.array(z.string()).length(4).optional(),
+  roleTemplateIds: z.array(z.string()).min(4).max(5).optional(),
 });
 
 type ProjectSettings = z.infer<typeof projectSettingsSchema>;

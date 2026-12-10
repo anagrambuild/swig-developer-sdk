@@ -28,25 +28,33 @@ test('setup and startup retain an explicit policy and port despite a stale envir
     name: 'Workshop',
     description: '',
     initialRole: {
-      id: 'owner',
-      name: 'Owner',
+      id: 'manager',
+      name: 'Manager',
       keySource: 'WALLET_POLICY_KEY_SOURCE_AT_CREATION',
-      permissions: [{ type: 'All' }],
+      permissions: [{ type: 'ManageAuthority' }],
     },
-    additionalRoles: ['Scout', 'Sage', 'Spark'].map((name) => ({
-      id: name.toLowerCase(),
-      name,
-      keySource: 'WALLET_POLICY_KEY_SOURCE_AT_CREATION',
-      permissions: [
-        { type: 'ProgramAll' },
-        {
-          type: 'TokenRecurringLimit',
-          mint,
-          recurringAmount: '250000000',
-          window: '216000',
-        },
-      ],
-    })),
+    additionalRoles: [
+      {
+        id: 'owner',
+        name: 'Owner',
+        keySource: 'WALLET_POLICY_KEY_SOURCE_AT_CREATION',
+        permissions: [{ type: 'All' }],
+      },
+      ...['Scout', 'Sage', 'Spark'].map((name) => ({
+        id: name.toLowerCase(),
+        name,
+        keySource: 'WALLET_POLICY_KEY_SOURCE_AT_CREATION',
+        permissions: [
+          { type: 'ProgramAll' },
+          {
+            type: 'TokenRecurringLimit',
+            mint,
+            recurringAmount: '250000000',
+            window: '216000',
+          },
+        ],
+      })),
+    ],
   };
   const env = {
     ...process.env,
@@ -105,12 +113,17 @@ test('setup and startup retain an explicit policy and port despite a stale envir
     assert.equal(settings?.walletTemplateId, template.id);
     assert.equal(settings?.appOrigin, 'http://127.0.0.1:4295');
     assert.deepEqual(settings?.roleTemplateIds, [
+      'manager',
       'owner',
       'scout',
       'sage',
       'spark',
     ]);
     const key = await readFile(join(directory, '.local/agent-0.json'), 'utf8');
+    const managerKey = await readFile(
+      join(directory, '.local/manager.json'),
+      'utf8',
+    );
     await chmod(join(directory, '.local/project.json'), 0o644);
     const rerun = run('../scripts/setup.ts');
     assert.equal(rerun.status, 0, rerun.stderr);
@@ -124,6 +137,14 @@ test('setup and startup retain an explicit policy and port despite a stale envir
     );
     assert.equal(
       (await stat(join(directory, '.local/project.json'))).mode & 0o777,
+      0o600,
+    );
+    assert.equal(
+      await readFile(join(directory, '.local/manager.json'), 'utf8'),
+      managerKey,
+    );
+    assert.equal(
+      (await stat(join(directory, '.local/manager.json'))).mode & 0o777,
       0o600,
     );
     const startup = run('../server.ts');

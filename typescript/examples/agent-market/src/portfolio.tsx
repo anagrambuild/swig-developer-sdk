@@ -127,7 +127,9 @@ export function Receipts({ activity }: { activity: Desk['activity'] }) {
                 <strong>
                   {item.kind === 'create'
                     ? 'Wallet creation'
-                    : agents[item.agent]?.name}
+                    : item.kind === 'revoke-manager'
+                      ? 'Manager'
+                      : agents[item.agent]?.name}
                 </strong>
                 <span>
                   {item.order
@@ -142,7 +144,8 @@ export function Receipts({ activity }: { activity: Desk['activity'] }) {
                           ? item.status === 'confirmed'
                             ? 'Role approved'
                             : 'Approve role'
-                          : item.kind === 'revoke'
+                          : item.kind === 'revoke' ||
+                              item.kind === 'revoke-manager'
                             ? item.status === 'confirmed'
                               ? 'Role revoked'
                               : 'Revoke role'

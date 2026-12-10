@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createPrivateKey, randomUUID, sign } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,58 +24,20 @@ import {
 import { TradingDesk } from '../server/desk';
 import { DEVNET_GENESIS, tradeInstruction } from '../server/market';
 
-function proof(key: Keypair, message: string): Buffer {
-  const privateKey = createPrivateKey({
-    key: Buffer.concat([
-      Buffer.from('302e020100300506032b657004220420', 'hex'),
-      Buffer.from(key.secretKey.subarray(0, 32)),
-    ]),
-    format: 'der',
-    type: 'pkcs8',
-  });
-  return sign(null, Buffer.from(message), privateKey);
-}
-
-test('login proof binds owner and nonce, is single-use, expires, and logs out', () => {
+test('connection sessions select a public owner, expire, and log out without granting signing authority', () => {
   const state = new DemoState(':memory:');
-  const alice = Keypair.generate();
-  const eve = Keypair.generate();
-  const origin = 'http://127.0.0.1:4175';
-  const first = state.issueChallenge(alice.publicKey.toBase58(), origin);
-  assert.throws(
-    () => state.authenticate(first.id, proof(eve, first.message)),
-    /invalid/,
-  );
-  assert.throws(
-    () => state.authenticate(first.id, proof(alice, first.message)),
-    /already used/,
-  );
-  const second = state.issueChallenge(alice.publicKey.toBase58(), origin);
-  assert.throws(
-    () => state.authenticate(second.id, proof(alice, first.message)),
-    /invalid/,
-  );
-  const expired = state.issueChallenge(alice.publicKey.toBase58(), origin);
-  state.db
-    .prepare('UPDATE challenges SET expires = 0 WHERE id = ?')
-    .run(expired.id);
-  assert.throws(
-    () => state.authenticate(expired.id, proof(alice, expired.message)),
-    /expired/,
-  );
-  const valid = state.issueChallenge(alice.publicKey.toBase58(), origin);
-  const session = state.authenticate(valid.id, proof(alice, valid.message));
-  assert.equal(state.sessionOwner(session.token), alice.publicKey.toBase58());
-  assert.throws(
-    () => state.authenticate(valid.id, proof(alice, valid.message)),
-    /already used/,
-  );
-  assert.equal(
-    state.db.prepare('SELECT id FROM sessions').get()?.id === session.token,
-    false,
+  const alice = Keypair.generate().publicKey.toBase58();
+  const session = state.connect(alice);
+  assert.equal(state.sessionOwner(session.token), alice);
+  assert.notEqual(
+    state.db.prepare('SELECT id FROM sessions').get()?.id,
+    session.token,
   );
   state.logout(session.token);
   assert.equal(state.sessionOwner(session.token), null);
+  const expired = state.connect(alice);
+  state.db.prepare('UPDATE sessions SET expires = 0').run();
+  assert.equal(state.sessionOwner(expired.token), null);
   state.db.close();
 });
 

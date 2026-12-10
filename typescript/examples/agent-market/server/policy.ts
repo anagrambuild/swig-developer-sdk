@@ -61,18 +61,23 @@ export function validateWalletPolicy(
     template.rentClaimer ||
     template.initialRole.keySource !== 'atCreation' ||
     template.initialRole.permissions.length !== 1 ||
-    template.initialRole.permissions[0]?.type !== 'all' ||
-    template.additionalRoles.length !== agents.length ||
+    template.initialRole.name !== 'Manager' ||
+    template.initialRole.permissions[0]?.type !== 'manageAuthority' ||
+    template.additionalRoles.length !== agents.length + 1 ||
+    template.additionalRoles[0]?.name !== 'Owner' ||
+    template.additionalRoles[0]?.keySource !== 'atCreation' ||
+    template.additionalRoles[0]?.permissions.length !== 1 ||
+    template.additionalRoles[0]?.permissions[0]?.type !== 'all' ||
     new Set([
       template.initialRole.id,
       ...template.additionalRoles.map((role) => role.id),
-    ]).size !== 4
+    ]).size !== 5
   )
     throw new Error(
-      'Use a wallet policy with one full-control owner and Scout, Sage and Spark, all bound at creation.',
+      'Use a wallet policy with initial Manager (manageAuthority), Owner (all), then Scout, Sage and Spark, all bound at creation.',
     );
   for (const agent of agents) {
-    const role = template.additionalRoles[agent.id];
+    const role = template.additionalRoles[agent.id + 1];
     if (!role || role.name !== agent.name)
       throw new Error(
         'Order the saved agent role templates as Scout, Sage and Spark.',

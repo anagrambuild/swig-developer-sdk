@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  challengeSchema,
   commandSchema,
   configSchema,
   deskSchema,
@@ -57,26 +56,13 @@ export async function fetchConfig(
   return configSchema.parse(await response.json());
 }
 
-export async function challengeOwner(
+export async function connectOwner(
   publicKey: string,
-): Promise<z.infer<typeof challengeSchema>> {
-  const response = await fetch('/api/auth/challenge', {
+): Promise<z.infer<typeof loginSchema>> {
+  const response = await fetch('/api/connection', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ publicKey }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  await requireSuccess(response);
-  return challengeSchema.parse(await response.json());
-}
-
-export async function authenticateOwner(
-  signature: string,
-): Promise<z.infer<typeof loginSchema>> {
-  const response = await fetch('/api/auth/session', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ signature }),
     signal: AbortSignal.timeout(30_000),
   });
   await requireSuccess(response);

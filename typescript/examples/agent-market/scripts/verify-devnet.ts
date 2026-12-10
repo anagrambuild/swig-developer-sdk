@@ -1,19 +1,16 @@
 import assert from 'node:assert/strict';
-import { createPrivateKey, sign } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { Keypair, VersionedTransaction } from '@solana/web3.js';
-import bs58 from 'bs58';
 import { z } from 'zod';
 import {
-  challengeSchema,
   commandSchema,
   configSchema,
   deskSchema,
   loginSchema,
 } from '../src/contracts';
 
-// An explicit Devnet test owner exercises the same authenticated HTTP routes as
+// An explicit Devnet test owner exercises the same connection and owner-signed transaction routes as
 // Phantom. This harness never reads the presenter's personal wallet or API key.
 process.umask(0o077);
 const path = '.local/presenter-owner.json';
@@ -74,28 +71,11 @@ const config = configSchema.parse(await request('/api/config'));
 assert.equal(config.network, 'devnet');
 assert.equal(config.configured, true);
 assert.equal(new Set(config.agentPublicKeys).size, 3);
-const challenge = challengeSchema.parse(
-  await request('/api/auth/challenge', {
-    publicKey: owner.publicKey.toBase58(),
-  }),
-);
-const privateKey = createPrivateKey({
-  key: Buffer.concat([
-    Buffer.from('302e020100300506032b657004220420', 'hex'),
-    Buffer.from(owner.secretKey.subarray(0, 32)),
-  ]),
-  format: 'der',
-  type: 'pkcs8',
-});
 const session = loginSchema.parse(
-  await request('/api/auth/session', {
-    signature: bs58.encode(
-      sign(null, Buffer.from(challenge.message), privateKey),
-    ),
-  }),
+  await request('/api/connection', { publicKey: owner.publicKey.toBase58() }),
 );
 assert.equal(session.owner, owner.publicKey.toBase58());
-console.log(`Authenticated Devnet test owner ${session.owner}.`);
+console.log(`Connected Devnet test owner ${session.owner}.`);
 await request('/api/admin/wallets');
 async function complete(command: z.infer<typeof commandSchema>) {
   const developer = ['trade', 'probe'].includes(command.kind);

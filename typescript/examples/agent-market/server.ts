@@ -37,6 +37,16 @@ const keys = await Promise.all(
   ),
 );
 const settings = await readProjectSettings(directory);
+const manager = Keypair.fromSecretKey(
+  Uint8Array.from(
+    z
+      .array(z.number().int().min(0).max(255))
+      .length(64)
+      .parse(
+        JSON.parse(await readFile(join(directory, 'manager.json'), 'utf8')),
+      ),
+  ),
+);
 if (!settings)
   throw new Error(
     'Run npm run setup with your saved policy before starting the app.',
@@ -95,6 +105,7 @@ const desk = new TradingDesk(
   policyId,
   walletTemplateId,
   settings.roleTemplateIds,
+  manager,
 );
 const app = createApp(desk, policyName, origin);
 const server = createServer(app);
