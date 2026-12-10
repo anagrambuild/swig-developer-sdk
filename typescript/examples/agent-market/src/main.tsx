@@ -165,7 +165,7 @@ function UserPortfolio() {
       );
     }
     throw new Error(
-      'Devnet confirmation is taking longer. Use Resume saved action; it will reuse the original transaction.',
+      'Devnet confirmation is taking longer. Use Check action status.',
     );
   }
 
@@ -183,7 +183,7 @@ function UserPortfolio() {
           ? 'Set Phantom to Solana Devnet in Settings → Developer Settings → Testnet Mode, then reconnect.'
           : reason instanceof Error
             ? reason.message
-            : 'The action could not complete. Resume the saved transaction.',
+            : 'The action could not complete. Try again.',
       );
     } finally {
       working.current = false;
@@ -198,10 +198,7 @@ function UserPortfolio() {
       setNotice(
         'Creating your wallet and roles. Manager signs setup; the project paymaster covers the fees.',
       );
-      const creation = await finishCommand(
-        await createAppWallet(account),
-        account,
-      );
+      const creation = await createAppWallet(account);
       if (creation.status !== 'confirmed') throw new Error(creation.message);
     }
     const current = await refresh();
@@ -375,7 +372,7 @@ function UserPortfolio() {
                         ? 'Done'
                         : busy
                           ? 'Automatic'
-                          : 'Ready to resume'}
+                          : 'Ready to start'}
                     </span>
                   </li>
                   <li className={`setup-step ${step2}`}>
@@ -421,12 +418,12 @@ function UserPortfolio() {
                 </ol>
                 {!busy && !pending && (
                   <div className="setup-footer">
-                    <span>Continue from your last completed step.</span>
+                    <span>Check your wallet and try setup again.</span>
                     <button
                       className="primary"
                       onClick={() => void run(activate)}
                     >
-                      Resume setup
+                      Retry setup
                     </button>
                   </div>
                 )}
@@ -458,7 +455,7 @@ function UserPortfolio() {
                         })
                       }
                     >
-                      Resume saved action
+                      Check action status
                     </button>
                     {pending.status === 'sign' && (
                       <button

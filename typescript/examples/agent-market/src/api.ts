@@ -30,7 +30,7 @@ async function requireSuccess(response: Response): Promise<void> {
     response.status,
     failure.success
       ? failure.data.message
-      : `Request failed (${response.status}). Resume your saved action.`,
+      : `Request failed (${response.status}). Try again.`,
   );
 }
 

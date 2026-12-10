@@ -109,9 +109,7 @@ export function DeveloperConsole() {
       await new Promise((resolve) => setTimeout(resolve, 900));
       command = await advanceDeveloperTrade(command.owner, command.id);
     }
-    throw new Error(
-      'Confirmation is taking longer. Resume the saved trade; do not start a replacement.',
-    );
+    throw new Error('Confirmation is taking longer. Check the trade status.');
   }
 
   async function run(action: () => Promise<void>): Promise<void> {
@@ -125,7 +123,7 @@ export function DeveloperConsole() {
       setError(
         reason instanceof Error
           ? reason.message
-          : 'The action could not complete. Resume its saved receipt.',
+          : 'The action could not complete. Try again.',
       );
     } finally {
       working.current = false;
@@ -412,7 +410,7 @@ export function DeveloperConsole() {
                         })
                       }
                     >
-                      Resume saved trade
+                      Check trade status
                     </button>
                   ) : (
                     <span className="small muted">

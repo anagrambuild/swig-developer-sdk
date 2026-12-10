@@ -70,7 +70,7 @@ test('old pending commands remain resumable and cannot cross owners', () => {
   state.db.close();
 });
 
-test('uncertain sponsorship retries exactly the durable payload and idempotency key', async () => {
+test('failed sponsorship clears the pending action', async () => {
   const requests: string[] = [];
   const client = new SwigClient({
     apiKey: 'test-only',
@@ -118,23 +118,8 @@ test('uncertain sponsorship retries exactly the durable payload and idempotency 
   state.selectWallet(command.owner, { wallet: 'funds-a', config: 'config-a' });
   saveCommand(state, command);
   await assert.rejects(desk.advance(command));
-  const saved = getCommand(state, 'alice', command.id);
-  assert.deepEqual(saved, command);
-  assert.ok(saved);
-  await assert.rejects(desk.advance(saved));
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0], requests[1]);
-  assert.ok(requests[0]?.includes(command.id));
-  const sent = z
-    .object({ base58_encoded_transaction: z.string() })
-    .parse(JSON.parse(requests[0] ?? '{}'));
-  assert.equal(
-    Buffer.from(bs58.decode(sent.base58_encoded_transaction)).toString(
-      'base64',
-    ),
-    command.transaction,
-  );
-  assert.deepEqual(getCommand(state, 'alice', command.id), command);
+  assert.equal(getCommand(state, 'alice', command.id), null);
+  assert.equal(requests.length, 1);
   state.db.close();
 });
 

@@ -134,7 +134,7 @@ export function createApp(
     desk.busy.add(owner);
     try {
       const command = await desk.create(owner);
-      res.json(await desk.advance(command));
+      res.json(command);
     } finally {
       desk.busy.delete(owner);
     }
@@ -146,8 +146,7 @@ export function createApp(
         .appWallets()
         .filter(
           (wallet) =>
-            getCommand(state, wallet.owner, wallet.creationId)?.status ===
-            'confirmed',
+            state.selectedWallet(wallet.owner)?.config === wallet.config,
         )
         .map(({ owner, wallet, config }) => ({ owner, wallet, config })),
     });
@@ -375,7 +374,10 @@ export function createApp(
         });
         res.status(502).json({
           code: error.code,
-          message: `Swig request failed (${error.code}, HTTP ${error.statusCode}). Check your project key, policy access and paymaster. The saved attempt has been retained.`,
+          message:
+            error.message === 'Paymaster per-transaction SOL limit exceeded'
+              ? 'Your project paymaster’s per-transaction SOL limit is too low for this transaction. Check the limit in the Developer Portal, then try again.'
+              : `Swig request failed (${error.code}, HTTP ${error.statusCode}). Check your project and paymaster, then try again.`,
         });
         return;
       }
@@ -387,7 +389,7 @@ export function createApp(
         message:
           error instanceof Error
             ? error.message
-            : 'The request could not be verified. Resume the saved action.',
+            : 'The request could not be verified. Try again.',
       });
     },
   );

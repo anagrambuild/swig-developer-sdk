@@ -1,3 +1,4 @@
+import bs58 from 'bs58';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer, request } from 'node:http';
@@ -97,37 +98,11 @@ function wireTemplate(value: WalletTemplate) {
 
 async function fixture(
   options: {
-    wrongBinding?: boolean;
     failedSponsor?: boolean;
     policy?: WalletTemplate;
-    creationAuthority?: Keypair;
-    creationActions?: Actions;
-    signedPreparation?: boolean;
-    finalizedHeight?: number;
-    walletExists?: boolean;
   } = {},
 ) {
   const state = new DemoState(':memory:');
-  const freshHash = Keypair.generate().publicKey.toBase58();
-  const creation = await getCreateSwigInstruction({
-    payer,
-    id: randomBytes(32),
-    authorityInfo: createEd25519AuthorityInfo(
-      (options.creationAuthority ?? manager).publicKey,
-    ),
-    actions: options.creationActions ?? Actions.set().manageAuthority().get(),
-  });
-  const config = creation.keys[0]?.pubkey.toBase58();
-  const funds = creation.keys[2]?.pubkey.toBase58();
-  assert.ok(config && funds);
-  const tx = new VersionedTransaction(
-    new TransactionMessage({
-      payerKey: payer,
-      recentBlockhash: Keypair.generate().publicKey.toBase58(),
-      instructions: [creation],
-    }).compileToV0Message(),
-  );
-  if (options.signedPreparation) tx.signatures[0] = new Uint8Array(64).fill(1);
   const requests: Array<{ path: string; body: unknown }> = [];
   const client = new SwigClient({
     apiKey: 'test-only',
@@ -150,44 +125,13 @@ async function fixture(
           balanceLamports: '250000000',
           kind: 'PAYMASTER_KIND_API',
         });
-      if (path === '/transaction/wallet/create') {
-        const request = z
-          .object({
-            policyId: z.string(),
-            roleAuthorities: z.array(
-              z.object({
-                roleTemplateId: z.string(),
-                authority: z.object({
-                  ed25519: z.object({ publicKey: z.string() }),
-                }),
-              }),
-            ),
-          })
-          .parse(body);
-        assert.equal(request.policyId, template.id);
-        assert.equal(request.roleAuthorities.length, 5);
-        const bindings = request.roleAuthorities.map((binding) =>
-          options.wrongBinding && binding.roleTemplateId === 'role-0'
-            ? { ...binding, authority: { ed25519: { publicKey: owner } } }
-            : binding,
-        );
+      if (path === '/paymaster/sponsor') {
+        if (options.failedSponsor) throw new Error('Sponsor response lost');
         return Response.json({
-          network: 'NETWORK_DEVNET',
-          wallet: { swigConfigAddress: config, walletAddress: funds },
-          transactions: [
-            {
-              transaction: Buffer.from(tx.serialize()).toString('base64'),
-              kind: 'PREPARED_TRANSACTION_KIND_CREATE_SWIG_WALLET',
-              network: 'NETWORK_DEVNET',
-            },
-          ],
-          templateSetup: {
-            template: wireTemplate(template),
-            authorities: bindings,
-          },
+          requestId: 'workshop',
+          signature: bs58.encode(new Uint8Array(64).fill(1)),
         });
       }
-      if (options.failedSponsor) throw new Error('Sponsor response lost');
       throw new Error(`Unexpected SDK call ${path}`);
     },
   });
@@ -197,34 +141,31 @@ async function fixture(
         .object({ id: z.union([z.string(), z.number()]), method: z.string() })
         .parse(JSON.parse(z.string().parse(init?.body)));
       const result =
-        call.method === 'getBlockHeight'
-          ? (options.finalizedHeight ?? 350)
-          : call.method === 'isBlockhashValid'
-            ? { context: { slot: 500 }, value: false }
-            : call.method === 'getAccountInfo'
+        call.method === 'getAccountInfo'
+          ? { context: { slot: 250 }, value: null }
+          : call.method === 'getGenesisHash'
+            ? DEVNET_GENESIS
+            : call.method === 'getLatestBlockhash'
               ? {
-                  context: { slot: 500 },
-                  value: options.walletExists
-                    ? {
-                        data: ['', 'base64'],
-                        executable: false,
-                        lamports: 1,
-                        owner: payer.toBase58(),
-                        rentEpoch: 0,
-                      }
-                    : null,
+                  context: { slot: 250 },
+                  value: {
+                    blockhash: Keypair.generate().publicKey.toBase58(),
+                    lastValidBlockHeight: 400,
+                  },
                 }
-              : call.method === 'getGenesisHash'
-                ? DEVNET_GENESIS
-                : call.method === 'getLatestBlockhash'
-                  ? {
-                      context: { slot: 250 },
-                      value: {
-                        blockhash: freshHash,
-                        lastValidBlockHeight: 400,
+              : call.method === 'getSignatureStatuses'
+                ? {
+                    context: { slot: 250 },
+                    value: [
+                      {
+                        slot: 250,
+                        err: null,
+                        confirmations: 1,
+                        confirmationStatus: 'confirmed',
                       },
-                    }
-                  : undefined;
+                    ],
+                  }
+                : undefined;
       assert.notEqual(result, undefined, `Unexpected RPC ${call.method}`);
       return Response.json({ jsonrpc: '2.0', id: call.id, result });
     },
@@ -240,25 +181,40 @@ async function fixture(
     undefined,
     manager,
   );
-  return { state, desk, requests, config, funds, freshHash };
+  return { state, desk, requests };
 }
 
-test('application creation binds the exact policy to Manager, Owner and three distinct agents; retry never prepares another wallet', async () => {
-  const { state, desk, requests, config, freshHash } = await fixture({
-    failedSponsor: true,
-  });
+test('failed creation leaves no attempt and retries with fresh signed bytes targeting the same five-role wallet', async () => {
+  const { state, desk, requests } = await fixture({ failedSponsor: true });
   try {
-    desk.pause(owner, 0, true);
-    const first = await desk.create(owner);
+    await assert.rejects(desk.create(owner), /Sponsor response lost/);
+    await assert.rejects(desk.create(owner), /Sponsor response lost/);
+    assert.equal(state.appWallet(owner), null);
+    assert.equal(state.selectedWallet(owner), null);
     assert.equal(
-      desk.paused(owner, 0),
-      false,
-      'Legacy wallet pauses must not disable a newly created application wallet.',
+      state.db.prepare('SELECT count(*) AS n FROM commands').get()?.n,
+      0,
     );
-    assert.equal(first.kind, 'create');
-    assert.equal(first.status, 'submit');
-    const built = VersionedTransaction.deserialize(
-      Buffer.from(first.transaction, 'base64'),
+    const txs = requests
+      .filter((r) => r.path === '/paymaster/sponsor')
+      .map((r) =>
+        VersionedTransaction.deserialize(
+          bs58.decode(
+            z.object({ base58_encoded_transaction: z.string() }).parse(r.body)
+              .base58_encoded_transaction,
+          ),
+        ),
+      );
+    assert.equal(txs.length, 2);
+    const [built, retry] = txs;
+    assert.ok(built && retry);
+    assert.notEqual(
+      built.message.recentBlockhash,
+      retry.message.recentBlockhash,
+    );
+    assert.deepEqual(
+      built.message.staticAccountKeys,
+      retry.message.staticAccountKeys,
     );
     assert.deepEqual(
       built.message.staticAccountKeys
@@ -326,61 +282,6 @@ test('application creation binds the exact policy to Manager, Owner and three di
       instructions[1]?.data.readUInt16LE(0),
       SwigInstructionDiscriminator.AddAuthorityV1,
     );
-
-    assert.equal(first.lastValidBlockHeight, 400);
-    assert.equal(
-      VersionedTransaction.deserialize(Buffer.from(first.transaction, 'base64'))
-        .message.recentBlockhash,
-      freshHash,
-    );
-    assert.equal(state.selectedWallet(owner), null);
-    assert.equal(state.appWallet(owner)?.config, config);
-    assert.equal(state.appWallet(owner)?.setup.template.id, template.id);
-    assert.deepEqual(
-      state
-        .appWallet(owner)
-        ?.setup.authorities.map(
-          (binding) => binding.authority.ed25519.publicKey,
-        ),
-      [
-        manager.publicKey.toBase58(),
-        owner,
-        ...keys.map((key) => key.publicKey.toBase58()),
-      ],
-    );
-    await assert.rejects(desk.advance(first), /Sponsor response lost/);
-    desk.pause(owner, 1, true);
-    const retry = await desk.create(owner);
-    assert.equal(
-      desk.paused(owner, 1),
-      true,
-      'Resuming an existing app wallet must preserve its safety halt.',
-    );
-    assert.deepEqual(retry, first);
-    await assert.rejects(desk.advance(retry), /Sponsor response lost/);
-    assert.equal(
-      requests.filter(
-        (request) => request.path === '/transaction/wallet/create',
-      ).length,
-      1,
-    );
-    assert.deepEqual(requests.at(-1), requests.at(-2));
-    assert.deepEqual(getCommand(state, owner, first.id), first);
-  } finally {
-    state.db.close();
-  }
-});
-
-test('a changed authority binding is rejected before persistence or sponsorship', async () => {
-  const { state, desk, requests } = await fixture({ wrongBinding: true });
-  try {
-    await assert.rejects(desk.create(owner), /bindings changed/);
-    assert.equal(state.appWallet(owner), null);
-    assert.equal(
-      state.db.prepare('SELECT count(*) AS count FROM commands').get()?.count,
-      0,
-    );
-    assert.equal(requests.length, 3);
   } finally {
     state.db.close();
   }
@@ -647,105 +548,5 @@ test('saved policy selection retains all five IDs and never falls back to anothe
     );
   } finally {
     changed.state.db.close();
-  }
-});
-
-test('creation rejects a substituted manager, broader initial permissions, or signed preparation before persistence', async () => {
-  for (const options of [
-    { creationAuthority: Keypair.generate() },
-    { creationActions: Actions.set().all().get() },
-    { signedPreparation: true },
-  ]) {
-    const { desk, state } = await fixture(options);
-    try {
-      await assert.rejects(
-        desk.create(owner),
-        /Manager policy|must be unsigned/,
-      );
-      assert.equal(state.appWallet(owner), null);
-      assert.equal(
-        state.db.prepare('SELECT count(*) AS count FROM commands').get()?.count,
-        0,
-      );
-    } finally {
-      state.db.close();
-    }
-  }
-});
-
-test('only an unsigned Owner-first plan is replaced; submitted setup keeps its exact receipt', async () => {
-  const { state, desk, requests } = await fixture();
-  try {
-    const prepared = await desk.create(owner);
-    const application = state.appWallet(owner);
-    assert.ok(application);
-    const ownerRole = application.setup.template.additionalRoles[0];
-    assert.ok(ownerRole);
-    const tx = VersionedTransaction.deserialize(
-      Buffer.from(prepared.transaction, 'base64'),
-    );
-    tx.signatures = tx.signatures.map(() => new Uint8Array(64));
-    const legacy = {
-      ...prepared,
-      status: 'sign' as const,
-      transaction: Buffer.from(tx.serialize()).toString('base64'),
-    };
-    state.saveAppWallet({
-      ...application,
-      setup: {
-        template: {
-          ...application.setup.template,
-          initialRole: ownerRole,
-          additionalRoles: application.setup.template.additionalRoles.slice(1),
-        },
-        authorities: application.setup.authorities.filter(
-          (binding) =>
-            binding.roleTemplateId !==
-            application.setup.template.initialRole.id,
-        ),
-      },
-    });
-    saveCommand(state, legacy);
-    const replacement = await desk.create(owner);
-    assert.notEqual(replacement.id, legacy.id);
-    assert.equal(getCommand(state, owner, legacy.id)?.status, 'rejected');
-    assert.equal(replacement.status, 'submit');
-    assert.deepEqual(await desk.create(owner), replacement);
-    assert.equal(
-      requests.filter(
-        (request) => request.path === '/transaction/wallet/create',
-      ).length,
-      2,
-    );
-  } finally {
-    state.db.close();
-  }
-});
-
-test('expired creation retries require finalized expiry and absence; a landed wallet is never replaced', async () => {
-  for (const walletExists of [false, true]) {
-    const { state, desk, requests } = await fixture({
-      finalizedHeight: 401,
-      walletExists,
-    });
-    try {
-      const first = await desk.create(owner);
-      if (walletExists) {
-        await assert.rejects(desk.create(owner), /original wallet exists/);
-        assert.equal(getCommand(state, owner, first.id)?.status, 'submit');
-        assert.equal(
-          requests.filter((r) => r.path === '/transaction/wallet/create')
-            .length,
-          1,
-        );
-      } else {
-        const retry = await desk.create(owner);
-        assert.notEqual(retry.id, first.id);
-        assert.equal(getCommand(state, owner, first.id)?.status, 'rejected');
-        assert.equal(retry.status, 'submit');
-      }
-    } finally {
-      state.db.close();
-    }
   }
 });

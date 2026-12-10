@@ -332,85 +332,29 @@ test('one bank snapshot returns one portfolio and three distinct on-chain role a
   state.db.close();
 });
 
-test('restart reconciles two legacy wallets without replacing their signed transactions', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'swig-legacy-pending-'));
+test('process restart forgets pending transactions and connection sessions', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'swig-restart-'));
   const path = join(directory, 'state.sqlite');
-  let state = new DemoState(path);
-  const owner = Keypair.generate().publicKey.toBase58();
-  const configs = Array.from({ length: 2 }, () =>
-    Keypair.generate().publicKey.toBase58(),
-  );
-  const originals = configs.map((config, agent): Command => {
-    state.db
-      .prepare('INSERT INTO attempts VALUES (?, ?, ?)')
-      .run(
-        owner,
-        agent,
-        JSON.stringify({ swigConfigAddress: config, walletAddress: config }),
-      );
-    const command: Command = {
-      id: randomUUID(),
-      owner,
-      agent,
-      kind: 'trade',
-      status: 'submit',
-      transaction: Buffer.from(`original-signed-${agent}`).toString('base64'),
-      message: 'uncertain',
-      createdAt: agent,
-    };
-    saveCommand(state, command);
-    return command;
-  });
-  state.db.close();
-  state = new DemoState(path);
+  const first = new DemoState(path);
+  const command: Command = {
+    id: randomUUID(),
+    owner: 'alice',
+    agent: 0,
+    kind: 'join',
+    status: 'submit',
+    transaction: 'pending',
+    createdAt: 1,
+    message: 'pending',
+  };
+  const session = first.connect(command.owner);
+  saveCommand(first, command);
+  first.db.close();
+  const restarted = new DemoState(path);
   try {
-    const requests: string[] = [];
-    const client = new SwigClient({
-      apiKey: 'test-only',
-      network: 'devnet',
-      retryOptions: { maxRetries: 0 },
-      fetch: async (_url, init) => {
-        requests.push(z.string().parse(init?.body));
-        throw new Error('Still uncertain');
-      },
-    });
-    const data = walletData([
-      { key: new PublicKey(owner), id: 7, actions: Actions.set().all().get() },
-    ]);
-    const rpc = rpcFor((method) => {
-      if (method === 'getGenesisHash') return DEVNET_GENESIS;
-      assert.equal(method, 'getAccountInfo');
-      return { context: { slot: 100 }, value: account(data) };
-    });
-    const desk = new TradingDesk(
-      client,
-      rpc,
-      Keypair.generate().publicKey,
-      state,
-      Array.from({ length: 3 }, () => Keypair.generate()),
-    );
-    for (const original of originals) {
-      const command = getCommand(state, owner, original.id);
-      assert.ok(command?.config);
-      assert.equal(command.transaction, original.transaction);
-      assert.equal(command.id, original.id);
-      await desk.select(owner, command.config);
-      await assert.rejects(desk.advance(command), /uncertain/i);
-      await assert.rejects(
-        desk.prepare(owner, 2, 'trade'),
-        /pending transaction/,
-      );
-      assert.deepEqual(getCommand(state, owner, command.id), command);
-    }
-    assert.equal(requests.length, 2);
-    for (const original of originals)
-      assert.ok(requests.some((request) => request.includes(original.id)));
-    await assert.rejects(
-      desk.select(owner, Keypair.generate().publicKey.toBase58()),
-      /pending wallet action/,
-    );
+    assert.equal(getCommand(restarted, command.owner, command.id), null);
+    assert.equal(restarted.sessionOwner(session.token), null);
   } finally {
-    state.db.close();
+    restarted.db.close();
     rmSync(directory, { recursive: true });
   }
 });
@@ -651,51 +595,6 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     },
   });
   const state = new DemoState(':memory:');
-  const managerRole: AppWallet['setup']['template']['initialRole'] = {
-    id: 'manager',
-    name: 'Manager',
-    keySource: 'atCreation',
-    permissions: [{ type: 'manageAuthority' }],
-  };
-  const ownerRole: AppWallet['setup']['template']['initialRole'] = {
-    id: 'owner',
-    name: 'Owner',
-    keySource: 'atCreation',
-    permissions: [{ type: 'all' }],
-  };
-  const template: AppWallet['setup']['template'] = {
-    id: 'template',
-    name: 'Workshop',
-    description: '',
-    initialRole: managerRole,
-    additionalRoles: [
-      ownerRole,
-      ...['Scout', 'Sage', 'Spark'].map((name) => ({
-        id: name,
-        name,
-        keySource: 'atCreation' as const,
-        permissions: [
-          { type: 'programAll' as const },
-          {
-            type: 'tokenRecurringLimit' as const,
-            mint: mint.toBase58(),
-            recurringAmount: String(AGENT_BUDGET),
-            window: String(WINDOW),
-          },
-        ],
-      })),
-    ],
-  };
-  const creationTx = new VersionedTransaction(
-    new TransactionMessage({
-      payerKey: sponsor.publicKey,
-      recentBlockhash: Keypair.generate().publicKey.toBase58(),
-      instructions: [],
-    }).compileToV0Message(),
-  );
-  creationTx.sign([sponsor]);
-  const creationSignature = creationTx.signatures[0];
-  assert.ok(creationSignature);
   const command: Command = {
     id: randomUUID(),
     owner: owner.publicKey.toBase58(),
@@ -704,7 +603,7 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     wallet: config.toBase58(),
     config: config.toBase58(),
     status: 'confirmed',
-    transaction: Buffer.from(creationTx.serialize()).toString('base64'),
+    transaction: '',
     message: 'Created',
     createdAt: 1,
   };
@@ -713,13 +612,7 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     creationId: command.id,
     wallet: config.toBase58(),
     config: config.toBase58(),
-    setup: {
-      template,
-      authorities: [manager, owner, ...keys].map((key, i) => ({
-        roleTemplateId: [managerRole, ...template.additionalRoles][i]?.id ?? '',
-        authority: { ed25519: { publicKey: key.publicKey.toBase58() } },
-      })),
-    },
+    managerKey: manager.publicKey.toBase58(),
   });
   saveCommand(state, command);
   state.selectWallet(command.owner, {
@@ -733,36 +626,11 @@ test('Owner revokes Manager with its signature; returning wallets never reinstal
     state,
     keys,
     'Scout',
-    template.id,
+    'template',
     undefined,
     manager,
   );
   try {
-    const confirming = {
-      ...command,
-      status: 'confirm' as const,
-      signature: bs58.encode(new Uint8Array(64).fill(1)),
-    };
-    saveCommand(state, confirming);
-    await assert.rejects(desk.advance(confirming), /receipt does not match/);
-    assert.equal(
-      getCommand(state, command.owner, command.id)?.status,
-      'confirm',
-    );
-    const completeRoles = roles;
-    roles = roles.filter((role) => role.id !== 0 && role.id !== 9);
-    const validReceipt = {
-      ...confirming,
-      signature: bs58.encode(creationSignature),
-    };
-    saveCommand(state, validReceipt);
-    assert.equal((await desk.advance(validReceipt)).status, 'confirmed');
-    assert.equal((await desk.snapshot(command.owner)).manager?.roleId, null);
-    assert.equal(
-      (await desk.snapshot(command.owner)).agents[1]?.state,
-      'revoked',
-    );
-    roles = completeRoles; // Separate owner-initiated revocation builder scenario.
     const removal = await desk.prepare(command.owner, 0, 'revoke-manager');
     assert.equal(removal.status, 'sign');
     const tx = VersionedTransaction.deserialize(

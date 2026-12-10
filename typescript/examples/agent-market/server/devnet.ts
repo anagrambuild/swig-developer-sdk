@@ -27,12 +27,12 @@ export function connectDevnet(): Connection {
           });
         } catch {
           throw new Error(
-            'Devnet RPC could not be reached. Resume the saved action when the connection recovers.',
+            'Devnet RPC could not be reached. Try again when the connection recovers.',
           );
         }
         if (!response.ok)
           throw new Error(
-            `Devnet RPC unavailable (HTTP ${response.status}). Resume the saved action; do not recreate the wallet.`,
+            `Devnet RPC unavailable (HTTP ${response.status}). Try again when the connection recovers.`,
           );
         return response;
       },
