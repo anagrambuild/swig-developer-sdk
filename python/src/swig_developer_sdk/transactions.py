@@ -40,6 +40,8 @@ PreparedTransactionKind = Literal[
     "yield-withdrawal",
 ]
 SignatureScheme = Literal["secp256r1", "secp256k1"]
+# The quote service prices at most this many writable accounts.
+_MAX_QUOTED_ACCOUNTS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +74,21 @@ class ParticipantSetApprovalPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class OracleQuoteRequirement:
+    """The quote request for the SignV2 of a role with an oracle USD limit.
+
+    `writable_accounts` are the SignV2's writable accounts, sent to the quote
+    service. `developer_signer` signs the transaction: the paymaster when it
+    is also the fee payer, otherwise your key.
+    """
+
+    swig_config_address: str
+    writable_accounts: tuple[str, ...]
+    developer_account: str
+    developer_signer: str
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedTransaction:
     transaction: str
     signature_requests: tuple[ClientSignatureRequest, ...]
@@ -82,6 +99,9 @@ class PreparedTransaction:
     recent_blockhash: str | None = None
     kind: PreparedTransactionKind | None = None
     participant_set_approval_plan: ParticipantSetApprovalPlan | None = None
+    # Set when the requester role has an oracle USD limit: the transaction
+    # needs a quote.
+    oracle_quote_requirement: OracleQuoteRequirement | None = None
     # Set by attach_oracle_quote for the SignV2 of an oracle-limited role.
     oracle_quote: OracleQuote | None = None
 
@@ -472,6 +492,9 @@ def normalize_prepared_transaction(response: object) -> PreparedTransaction:
                 "participant_set_approval_plan",
             )
         ),
+        oracle_quote_requirement=_normalize_oracle_quote_requirement(
+            _pick(body, "oracleQuoteRequirement", "oracle_quote_requirement")
+        ),
     )
 
 
@@ -510,6 +533,16 @@ def normalize_prepared_transactions_result(
             wallet.wallet_address,
             network,
         )
+    return prepared_transactions_result(transactions, wallet=wallet, network=network)
+
+
+def prepared_transactions_result(
+    transactions: tuple[PreparedTransaction, ...],
+    *,
+    wallet: WalletAddressInfo | None,
+    network: Network | None,
+) -> PreparedTransactionsResult:
+    """A batch's transactions, plus the views of them by who must sign."""
     return PreparedTransactionsResult(
         wallet=wallet,
         transactions=transactions,
@@ -714,6 +747,45 @@ def _normalize_participant_set_approval_plan(
     )
 
 
+def _normalize_oracle_quote_requirement(
+    value: object,
+) -> OracleQuoteRequirement | None:
+    if value is None:
+        return None
+    body = _mapping(value, "Oracle quote requirement")
+    writable_accounts = _pick(body, "writableAccounts", "writable_accounts")
+    if (
+        not isinstance(writable_accounts, Sequence)
+        or isinstance(writable_accounts, (str, bytes))
+        or not 1 <= len(writable_accounts) <= _MAX_QUOTED_ACCOUNTS
+    ):
+        raise SwigResponseError(
+            "Oracle quote requirement must list 1 to 100 writable accounts"
+        )
+    return OracleQuoteRequirement(
+        swig_config_address=_requirement_key(
+            _pick(body, "swigConfigAddress", "swig_config_address"),
+            "swigConfigAddress",
+        ),
+        writable_accounts=tuple(
+            _requirement_key(account, "writableAccounts")
+            for account in writable_accounts
+        ),
+        developer_account=_requirement_key(
+            _pick(body, "developerAccount", "developer_account"), "developerAccount"
+        ),
+        developer_signer=_requirement_key(
+            _pick(body, "developerSigner", "developer_signer"), "developerSigner"
+        ),
+    )
+
+
+def _requirement_key(value: object, field: str) -> str:
+    if isinstance(value, str) and _is_public_key(value):
+        return value
+    raise SwigResponseError(f"Oracle quote requirement has an invalid {field}")
+
+
 def _normalize_participant_approval_request(
     value: object,
 ) -> ParticipantApprovalRequest:
@@ -897,3 +969,11 @@ def _pick(value: Mapping[str, object], *keys: str) -> object:
 
 def _optional_string(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _is_public_key(value: str) -> bool:
+    try:
+        Pubkey.from_string(value)
+    except ValueError:
+        return False
+    return True

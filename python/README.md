@@ -466,6 +466,143 @@ Policy metadata is a separate read:
 policy = await swig.wallets.get_policy(policy_id)
 ```
 
+## Oracle USD limits
+
+A role can hold a USD budget that covers SOL and every token:
+`OracleLimitAction` for a one-time budget, or `OracleRecurringLimitAction` for
+one that refills after `window` slots. Amounts are micro-USD (1 USD is
+1,000,000); `usd_to_micro_usd` converts exact decimal strings. The organization
+needs a Pro, Ultra or Enterprise plan, and its Developer Account needs a
+registered developer signer (set in the dashboard).
+
+Oracle-limited roles spend on devnet through SOL and token transfers, `prepare`
+batches and custom transactions. Swaps, x402 payments and Yield refuse them for
+now with `ORACLE_LIMIT_OPERATION_UNSUPPORTED`.
+
+```python
+from swig_developer_sdk import (
+    OracleRecurringLimitAction,
+    ProgramAllAction,
+    usd_to_micro_usd,
+)
+
+prepared = await wallet.roles.add(
+    fee_payer=fee_payer,
+    authority={"ed25519": {"public_key": agent_public_key}},
+    actions=(
+        ProgramAllAction(),
+        OracleRecurringLimitAction(
+            recurring_amount=usd_to_micro_usd("50"),
+            window=216_000,
+        ),
+    ),
+)
+```
+
+### Spend from an oracle-limited role
+
+Spending uses the same calls as any other role. When the role has an oracle
+limit, the backend adds the Developer Account and developer signer to the Swig
+instruction and returns `oracle_quote_requirement`; the SDK then fetches a
+signed USD price quote and attaches it before returning. A quote is accepted
+for 16 slots, so sign and submit right away.
+
+```python
+agent_wallet = swig.wallets.use(
+    swig_config_address,
+    requester_authority={"ed25519": {"public_key": agent_public_key}},
+)
+prepared = await agent_wallet.transfer.sol(
+    fee_payer=paymaster_address,
+    destination=destination,
+    amount=10_000_000,
+)
+# prepared.oracle_quote.slot, prepared.oracle_quote.expires_after_slot
+```
+
+The developer signer signs the transaction too. When it is the project's
+paymaster and the paymaster pays the fee, `swig.transactions.sponsor` signs for
+both. Send these through `sponsor`: `sponsor_bundle` refuses a transaction that
+names the paymaster anywhere but its tip. When the developer signer is your own
+key, sign with it as well as the role's key
+(`prepared.oracle_quote_requirement.developer_signer` names it).
+
+`prepared.oracle_quote.charge(mint, amount)` gives the micro-USD the spend will
+be charged. Transfers and `prepare` refuse a mint the quote does not price with
+`ORACLE_MINT_NOT_QUOTED` before anything is signed.
+
+### Sign slowly, quote late
+
+For signing that waits on a person, such as a passkey prompt, prepare with
+`oracle_quote="defer"`, sign, and refresh the quote just before submitting. A
+passkey signature lives in the secp256r1 instruction and stays valid when the
+quote is attached. Ed25519 signatures, such as the fee payer's or your
+developer signer's, go on after the refresh: the quote is part of the message
+they sign, and `refresh_quote` refuses a signed transaction with
+`ORACLE_TRANSACTION_SIGNED`.
+
+```python
+from dataclasses import replace
+
+from swig_developer_sdk.signers import sign_prepared_swig_transaction
+
+prepared = await wallet.transfer.sol(
+    fee_payer=fee_payer,
+    destination=destination,
+    amount=amount,
+    oracle_quote="defer",
+)
+signed = await sign_prepared_swig_transaction(prepared, secp256r1=passkey_signer)
+quoted = await swig.oracle.refresh_quote(
+    replace(prepared, transaction=signed.transaction)
+)
+```
+
+`swig.oracle.get_quote` and `attach_oracle_quote` are exported for custom
+flows.
+
+[examples/oracle_limit/agent.py](examples/oracle_limit/agent.py) grants an
+agent key a daily budget, spends from it and reads what is left.
+
+### Read the remaining budget
+
+```python
+from swig_developer_sdk import micro_usd_to_usd, remaining_oracle_budget
+
+result = await wallet.list_roles()
+budget = remaining_oracle_budget(result.roles[1], current_slot)
+if budget.status == "limited":
+    print(f"${micro_usd_to_usd(budget.remaining_micro_usd)} left")
+```
+
+Roles with `AllAction` or `AllButManageAuthorityAction` report `not_enforced`:
+the program does not check their oracle limit.
+
+### Oracle errors
+
+| Code | Meaning |
+| --- | --- |
+| `DEVELOPER_ACCOUNT_MISSING`, `DEVELOPER_TIER_INSUFFICIENT`, `DEVELOPER_ACCOUNT_EXPIRED`, `DEVELOPER_SIGNER_UNSET` | The organization's Developer Account is not ready, so the prepare call is refused |
+| `ORACLE_LIMIT_MAINNET_UNSUPPORTED`, `ORACLE_LIMIT_PARTICIPANT_SET_UNSUPPORTED`, `ORACLE_LIMIT_OPERATION_UNSUPPORTED` | The spend cannot use an oracle limit yet: mainnet, a ParticipantSet role, or a swap, x402 payment or Yield transaction |
+| `ORACLE_PLAN_REQUIRED`, `ORACLE_QUOTE_NOT_AVAILABLE`, `ORACLE_QUOTE_INVALID_REQUEST`, `ORACLE_QUOTE_UNAVAILABLE`, `ORACLE_QUOTE_RATE_LIMITED`, `ORACLE_QUOTE_INVALID` | The quote service refused, failed or returned a quote the program would not accept |
+| `ORACLE_MINT_NOT_QUOTED`, `ORACLE_TRANSACTION_TOO_LARGE` | The quoted transaction cannot succeed |
+| `ORACLE_TRANSACTION_SIGNED`, `ORACLE_SIGN_V2_MISSING` | `refresh_quote` and `attach_oracle_quote` take an unsigned transaction with a Swig SignV2 |
+
+The backend refusals are `SwigDeveloperSdkError`s, named by the reason their
+message starts with. Quote failures are `SwigOracleQuoteError`s, except
+`ORACLE_QUOTE_INVALID`, which is a `SwigResponseError`. When quoting a spend
+fails, the SDK error, whatever its code, keeps the unquoted transaction as
+`error.prepared`, so you can pass it to `swig.oracle.refresh_quote` later;
+`ORACLE_MINT_NOT_QUOTED` keeps the quoted one.
+
+When a submitted transaction fails, pass it with the error RPC reports for it
+to `decode_swig_oracle_failure(transaction, error)`. The error can be the JSON
+form, such as `{"InstructionError": [1, {"Custom": 3043}]}` from
+`getSignatureStatuses` or `simulateTransaction`, or the solders error
+solana-py returns. It explains the program's oracle errors, such as
+`ORACLE_QUOTE_STALE` (refresh, sign and resend) and `ORACLE_LIMIT_EXCEEDED`,
+and returns `None` for anything else.
+
 ## DEX history and positions
 
 `swig.dex` reads the DEX activity the backend indexed for a Swig your API key's
