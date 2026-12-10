@@ -1,3 +1,17 @@
+/**
+ * Backend refusals whose message starts with `<reason>: `. The reason, upper-cased, becomes the
+ * error code, e.g. DEVELOPER_SIGNER_UNSET.
+ */
+const BACKEND_REFUSAL_REASONS = [
+  'oracle_limit_mainnet_unsupported',
+  'oracle_limit_participant_set_unsupported',
+  'oracle_limit_operation_unsupported',
+  'developer_account_missing',
+  'developer_tier_insufficient',
+  'developer_account_expired',
+  'developer_signer_unset',
+];
+
 export class SwigDeveloperSdkError extends Error {
   constructor(
     message: string,
@@ -28,10 +42,12 @@ export class SwigDeveloperSdkError extends Error {
       );
     }
 
+    const message = optionalString(errorBody?.message);
     return new SwigDeveloperSdkError(
-      optionalString(errorBody?.message) ??
-        `Request failed with status ${response.status}`,
-      optionalString(errorBody?.code) ?? `HTTP_${response.status}`,
+      message ?? `Request failed with status ${response.status}`,
+      optionalString(errorBody?.code) ??
+        refusalCode(message) ??
+        `HTTP_${response.status}`,
       response.status,
       errorBody?.details ?? body,
       optionalInteger(errorBody?.code),
@@ -61,6 +77,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+function refusalCode(message: string | undefined): string | undefined {
+  return BACKEND_REFUSAL_REASONS.find((reason) =>
+    message?.startsWith(`${reason}: `),
+  )?.toUpperCase();
 }
 
 function optionalInteger(value: unknown): number | undefined {

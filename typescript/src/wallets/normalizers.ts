@@ -1,3 +1,4 @@
+import bs58 from 'bs58';
 import type {
   Amount,
   AuthorizationLock,
@@ -16,6 +17,7 @@ import type {
   ListSwigTokenTransactionsWire,
   Network,
   NetworkWire,
+  OracleQuoteRequirement,
   ParticipantApprovalRequest,
   ParticipantApprovalRequestWire,
   ParticipantSetApprovalPlan,
@@ -69,6 +71,9 @@ export function normalizePreparedTransaction(
     response.participantSetApprovalPlan ??
       response.participant_set_approval_plan,
   );
+  const oracleQuoteRequirement = normalizeOracleQuoteRequirement(
+    response.oracleQuoteRequirement ?? response.oracle_quote_requirement,
+  );
 
   return {
     wallet: response.wallet,
@@ -84,6 +89,40 @@ export function normalizePreparedTransaction(
       response.signatureRequests ?? response.signature_requests,
     ),
     ...(participantSetApprovalPlan ? { participantSetApprovalPlan } : {}),
+    ...(oracleQuoteRequirement ? { oracleQuoteRequirement } : {}),
+  };
+}
+
+function normalizeOracleQuoteRequirement(
+  value: unknown,
+): OracleQuoteRequirement | undefined {
+  if (value === undefined || value === null) return undefined;
+  const requirement = value as Record<string, unknown>;
+  const keys = [
+    requirement.swigConfigAddress,
+    requirement.developerAccount,
+    requirement.developerSigner,
+  ];
+  const writableAccounts = requirement.writableAccounts;
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    keys.some((key) => typeof key !== 'string' || !isPublicKey(key)) ||
+    !Array.isArray(writableAccounts) ||
+    writableAccounts.length < 1 ||
+    writableAccounts.length > 100 ||
+    writableAccounts.some(
+      (account) => typeof account !== 'string' || !isPublicKey(account),
+    )
+  )
+    throw new Error(
+      'Prepared transaction has an invalid oracle quote requirement',
+    );
+  return {
+    swigConfigAddress: requirement.swigConfigAddress as string,
+    writableAccounts: writableAccounts as string[],
+    developerAccount: requirement.developerAccount as string,
+    developerSigner: requirement.developerSigner as string,
   };
 }
 
@@ -157,6 +196,14 @@ export function normalizePrepareTransactionsResponse(
 
   return {
     ...(wallet ? { wallet } : {}),
+    ...batchTransactions(transactions),
+    network,
+  };
+}
+
+/** A batch's transactions, plus the views of them by who must sign. */
+export function batchTransactions(transactions: PreparedTransaction[]) {
+  return {
     transactions,
     clientAuthorityTransactions: transactions.filter(
       (transaction) => transaction.signatureRequests.length > 0,
@@ -164,7 +211,6 @@ export function normalizePrepareTransactionsResponse(
     feePayerOnlyTransactions: transactions.filter(
       (transaction) => transaction.signatureRequests.length === 0,
     ),
-    network,
   };
 }
 
@@ -785,4 +831,12 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+function isPublicKey(value: string): boolean {
+  try {
+    return bs58.decode(value).length === 32;
+  } catch {
+    return false;
+  }
 }

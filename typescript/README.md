@@ -504,6 +504,128 @@ Policy metadata is a separate read:
 const policy = await swig.wallets.getPolicy(policyId);
 ```
 
+## Oracle USD limits
+
+A role can hold a USD budget that covers SOL and every token: `oracleLimit` for a
+one-time budget, or `oracleRecurringLimit` for one that refills after `window`
+slots. Amounts are micro-USD (1 USD is 1,000,000); `usdToMicroUsd` converts exact
+decimal strings. The organization needs a Pro, Ultra or Enterprise plan, and its
+Developer Account needs a registered developer signer (set in the dashboard).
+
+Oracle-limited roles spend on devnet through SOL and token transfers, `prepare`
+batches and custom transactions. Swaps, x402 payments and Yield refuse them for
+now with `ORACLE_LIMIT_OPERATION_UNSUPPORTED`.
+
+```typescript
+import { usdToMicroUsd } from '@swig-wallet/developer-sdk';
+
+await wallet.roles.add({
+  feePayer,
+  authority: { ed25519: { publicKey: agentPublicKey } },
+  actions: [
+    { type: 'programAll' },
+    {
+      type: 'oracleRecurringLimit',
+      recurringAmount: usdToMicroUsd('50'),
+      window: 216_000n,
+    },
+  ],
+});
+```
+
+### Spend from an oracle-limited role
+
+Spending uses the same calls as any other role. When the role has an oracle limit,
+the backend adds the Developer Account and developer signer to the Swig
+instruction and returns `oracleQuoteRequirement`; the SDK then fetches a signed
+USD price quote and attaches it before returning. A quote is accepted for 16
+slots, so sign and submit right away.
+
+```typescript
+const agentWallet = swig.wallets.use(swigConfigAddress, {
+  requesterAuthority: { ed25519: { publicKey: agentPublicKey } },
+});
+const prepared = await agentWallet.transfer.sol({
+  feePayer: paymasterAddress,
+  destination,
+  amount: 10_000_000n,
+});
+// prepared.oracleQuote.slot, prepared.oracleQuote.expiresAfterSlot
+```
+
+The developer signer signs the transaction too. When it is the project's
+paymaster and the paymaster pays the fee, `swig.transactions.sponsor` signs for
+both. Send these through `sponsor`: `sponsorBundle` refuses a transaction that
+names the paymaster anywhere but its tip. When the developer signer is your own
+key, sign with it as well as the role's key
+(`prepared.oracleQuoteRequirement.developerSigner` names it).
+
+`oracleQuoteCharge(prepared.oracleQuote, mint, amount)` gives the micro-USD the
+spend will be charged. Transfers and `prepare` refuse a mint the quote does not
+price with `ORACLE_MINT_NOT_QUOTED` before anything is signed.
+
+### Sign slowly, quote late
+
+For signing that waits on a person, such as a passkey prompt, prepare with
+`oracleQuote: 'defer'`, sign, and refresh the quote just before submitting. A
+passkey signature lives in the secp256r1 instruction and stays valid when the
+quote is attached. Ed25519 signatures, such as the fee payer's or your developer
+signer's, go on after the refresh: the quote is part of the message they sign,
+and `refreshQuote` refuses a signed transaction with `ORACLE_TRANSACTION_SIGNED`.
+
+```typescript
+const prepared = await wallet.transfer.sol({
+  feePayer,
+  destination,
+  amount,
+  oracleQuote: 'defer',
+});
+const signed = await signPreparedSwigTransaction(prepared, { secp256r1 });
+const quoted = await swig.oracle.refreshQuote({
+  ...prepared,
+  transaction: signed.transaction,
+});
+```
+
+`swig.oracle.getQuote` and `attachOracleQuote` are exported for custom flows.
+
+[examples/oracle-limit/agent.ts](examples/oracle-limit/agent.ts) grants an agent
+key a daily budget, spends from it and reads what is left.
+
+### Read the remaining budget
+
+```typescript
+import {
+  microUsdToUsd,
+  remainingOracleBudget,
+} from '@swig-wallet/developer-sdk';
+
+const { roles } = await wallet.listRoles();
+const budget = remainingOracleBudget(roles[1], currentSlot);
+if (budget.status === 'limited') {
+  console.log(`$${microUsdToUsd(budget.remainingMicroUsd)} left`);
+}
+```
+
+Roles with `all` or `allButManageAuthority` report `notEnforced`: the program
+does not check their oracle limit.
+
+### Oracle errors
+
+| Code                                                                                                                                                                  | Meaning                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEVELOPER_ACCOUNT_MISSING`, `DEVELOPER_TIER_INSUFFICIENT`, `DEVELOPER_ACCOUNT_EXPIRED`, `DEVELOPER_SIGNER_UNSET`                                                     | The organization's Developer Account is not ready, so the prepare call is refused                                                                     |
+| `ORACLE_LIMIT_MAINNET_UNSUPPORTED`, `ORACLE_LIMIT_PARTICIPANT_SET_UNSUPPORTED`, `ORACLE_LIMIT_OPERATION_UNSUPPORTED`                                                  | The spend cannot use an oracle limit yet: mainnet, a ParticipantSet role, or a swap, x402 payment or Yield transaction                                |
+| `ORACLE_PLAN_REQUIRED`, `ORACLE_QUOTE_NOT_AVAILABLE`, `ORACLE_QUOTE_INVALID_REQUEST`, `ORACLE_QUOTE_UNAVAILABLE`, `ORACLE_QUOTE_RATE_LIMITED`, `ORACLE_QUOTE_INVALID` | The quote service refused, failed or returned a quote the program would not accept; `error.details.prepared` keeps the transaction for `refreshQuote` |
+| `ORACLE_MINT_NOT_QUOTED`, `ORACLE_TRANSACTION_TOO_LARGE`                                                                                                              | The quoted transaction cannot succeed                                                                                                                 |
+| `ORACLE_TRANSACTION_SIGNED`, `ORACLE_SIGN_V2_MISSING`                                                                                                                 | `refreshQuote` and `attachOracleQuote` take an unsigned transaction with a Swig SignV2                                                                |
+
+When a submitted transaction fails, pass it with the `err` that RPC reports for it
+(from `getSignatureStatuses`, `confirmTransaction` or `simulateTransaction`) to
+`decodeSwigOracleFailure(transaction, err)`. It explains the program's oracle
+errors, such as `ORACLE_QUOTE_STALE` (refresh, sign and resend) and
+`ORACLE_LIMIT_EXCEEDED`, and returns `undefined` for anything else.
+
 ## DEX history and positions
 
 `swig.dex` reads the DEX activity the backend indexed for a Swig your API key's

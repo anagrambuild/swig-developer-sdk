@@ -106,11 +106,18 @@ export interface CreateWalletArgs {
 
 export type CreateWalletResponse = CreateWalletResult;
 
+/**
+ * How a spend by a role with an oracle USD limit gets its price quote: attached at once
+ * (`auto`), or left for `swig.oracle.refreshQuote` after slow signing such as a passkey.
+ */
+export type OracleQuoteMode = 'auto' | 'defer';
+
 export interface BaseTransferArgs {
   feePayer: string;
   requesterAuthority?: WalletAuthority;
   amount: Amount;
   network?: Network;
+  oracleQuote?: OracleQuoteMode;
 }
 
 export interface TransferSolArgs extends BaseTransferArgs {
@@ -143,6 +150,7 @@ export interface PrepareArgs {
   requesterAuthority?: WalletAuthority;
   operations: PrepareOperation[];
   network?: Network;
+  oracleQuote?: OracleQuoteMode;
 }
 
 export interface SwapArgs {
@@ -220,6 +228,7 @@ export interface BuildTransactionArgs {
   instructions: SolanaInstructionInput[];
   addressLookupTableAccounts?: string[];
   network?: Network;
+  oracleQuote?: OracleQuoteMode;
 }
 
 export interface SetRentClaimerArgs {

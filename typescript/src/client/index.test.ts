@@ -1,9 +1,13 @@
 import {
+  Keypair,
   PublicKey,
   Transaction,
   TransactionInstruction,
 } from '@solana/web3.js';
 import { describe, expect, test } from 'bun:test';
+import fixture from '../../../test-fixtures/oracle/quote-response-reference.json';
+import { OracleClient } from '../oracle/client.js';
+import { ED25519_PROGRAM_ID } from '../oracle/quote.js';
 
 import type { PreparedTransaction } from '../types/index.js';
 import {
@@ -196,6 +200,47 @@ describe('client signing helpers', () => {
     expect(authorityPayload.slice(12, 77)).toEqual(signature);
     expect([...authorityPayload.slice(77)]).toEqual([...prefix]);
   });
+});
+
+test('a passkey signature survives a late oracle quote', async () => {
+  const publicKey = Uint8Array.from({ length: 33 }, (_, index) =>
+    index === 0 ? 2 : index,
+  );
+  const messageHash = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+  const signature = Uint8Array.from({ length: 64 }, (_, index) => 255 - index);
+  const prepared: PreparedTransaction = {
+    ...preparedSwigTransaction(publicKey, messageHash),
+    oracleQuoteRequirement: {
+      swigConfigAddress: FEE_PAYER.toBase58(),
+      writableAccounts: [FEE_PAYER.toBase58()],
+      developerAccount: Keypair.generate().publicKey.toBase58(),
+      developerSigner: Keypair.generate().publicKey.toBase58(),
+    },
+  };
+
+  const signed = await signPreparedSwigTransaction(prepared, {
+    secp256r1: async () => ({ signature }),
+  });
+  const quoted = await new OracleClient(
+    { post: async () => fixture } as never,
+    'devnet',
+  ).refreshQuote({ ...prepared, transaction: signed.transaction });
+
+  const before = Transaction.from(base64ToBytes(signed.transaction));
+  const after = Transaction.from(base64ToBytes(quoted.transaction));
+  expect(
+    after.instructions.map((instruction) => instruction.programId.toBase58()),
+  ).toEqual([
+    ED25519_PROGRAM_ID,
+    SECP256R1_PROGRAM_ID.toBase58(),
+    SWIG_PROGRAM_ID.toBase58(),
+  ]);
+  expect(after.instructions[1].data).toEqual(before.instructions[0].data);
+  expect(after.instructions[2].data).toEqual(before.instructions[1].data);
+  expect(
+    parseSecp256r1InstructionData(new Uint8Array(after.instructions[1].data))
+      .signature,
+  ).toEqual(signature);
 });
 
 const SECP256R1_PROGRAM_ID = new PublicKey(
