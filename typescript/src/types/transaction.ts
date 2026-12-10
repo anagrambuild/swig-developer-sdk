@@ -1,3 +1,4 @@
+import type { OracleQuote } from '../oracle/quote.js';
 import type { Network } from './common.js';
 import type {
   ParticipantSetApprovalPlan,
@@ -54,6 +55,8 @@ export interface PreparedTransaction {
   kind?: PreparedTransactionKind;
   signatureRequests: ClientSignatureRequest[];
   participantSetApprovalPlan?: ParticipantSetApprovalPlan;
+  /** The signed USD price quote attached before the SignV2 of an oracle-limited role. */
+  oracleQuote?: OracleQuote;
 }
 
 export interface PreparedTransactionWire {
