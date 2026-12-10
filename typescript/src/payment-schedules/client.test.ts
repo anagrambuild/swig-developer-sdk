@@ -108,6 +108,162 @@ test('creates exact uint64 terms and owner-grant actions without authorizing the
   });
 });
 
+test.each(['oneTime', 'daily', 'weekly', 'monthly'] as const)(
+  'omits the start time for Now and returns the server timestamp (%s)',
+  async (cadence) => {
+    const recurring = cadence !== 'oneTime';
+    const { client, requests } = fixture({
+      ...response(),
+      schedule: {
+        ...schedule(),
+        terms: {
+          ...schedule().terms,
+          cadence: recurring
+            ? `CADENCE_${cadence.toUpperCase()}`
+            : 'CADENCE_ONE_TIME',
+          spendingWindowSlots: recurring ? '100' : undefined,
+        },
+      },
+      requiredRoleActions: recurring
+        ? response().requiredRoleActions
+        : [
+            {
+              solDestinationLimit: {
+                amount: huge.toString(),
+                destination: address,
+              },
+            },
+            { program: { programId: address } },
+          ],
+    });
+    const createArgs: CreatePaymentScheduleArgs = {
+      idempotencyKey: args.idempotencyKey,
+      swigConfigAddress: address,
+      asset: { kind: 'nativeSol' },
+      recipientOwner: address,
+      amountBaseUnits: huge,
+      ...(recurring ? { cadence, spendingWindowSlots: 100n } : { cadence }),
+    };
+    const created = await client.paymentSchedules.create(createArgs);
+    expect(created.schedule.terms.firstDueAt).toBe(firstDueAt);
+    const sent = await requests[0]?.json();
+    expect(sent.terms).not.toHaveProperty('firstDueAt');
+    expect(sent.idempotencyKey).toBe(args.idempotencyKey);
+    expect(createArgs).not.toHaveProperty('firstDueAt');
+  },
+);
+
+test.each([null, 0, false, {}, [], '', 'invalid', '2027-01-31'])(
+  'rejects a malformed supplied start time before HTTP (%j)',
+  async (firstDueAt) => {
+    const { client, requests } = fixture(response());
+    await expect(
+      client.paymentSchedules.create({
+        ...args,
+        // @ts-expect-error Runtime validation also protects JavaScript callers.
+        firstDueAt,
+      }),
+    ).rejects.toThrow();
+    expect(requests).toHaveLength(0);
+  },
+);
+
+test.each([undefined, null, '', 'invalid'])(
+  'requires a concrete server-resolved timestamp for Now (%s)',
+  async (firstDueAt) => {
+    const { client, requests } = fixture({
+      ...response(),
+      schedule: { ...schedule(), terms: { ...schedule().terms, firstDueAt } },
+    });
+    await expect(
+      client.paymentSchedules.create({
+        ...args,
+        firstDueAt: undefined,
+      }),
+    ).rejects.toThrow();
+    expect(requests).toHaveLength(1);
+  },
+);
+
+test('retains explicit start-time matching and other Now response bindings', async () => {
+  const differentTime = fixture({
+    ...response(),
+    schedule: {
+      ...schedule(),
+      terms: { ...schedule().terms, firstDueAt: '2027-02-01T12:00:00Z' },
+    },
+  });
+  await expect(
+    differentTime.client.paymentSchedules.create(args),
+  ).rejects.toThrow('Created schedule does not match requested terms');
+  const differentRecipient = fixture({
+    ...response(),
+    schedule: {
+      ...schedule(),
+      terms: { ...schedule().terms, recipientOwner: mint },
+    },
+  });
+  await expect(
+    differentRecipient.client.paymentSchedules.create({
+      ...args,
+      firstDueAt: undefined,
+    }),
+  ).rejects.toThrow('Created schedule does not match requested terms');
+});
+
+test('rejects an end time that does not follow the server-resolved start', async () => {
+  const endAt = '2027-01-01T00:00:00Z';
+  const { client } = fixture({
+    ...response(),
+    schedule: { ...schedule(), terms: { ...schedule().terms, endAt } },
+  });
+  await expect(
+    client.paymentSchedules.create({
+      ...args,
+      firstDueAt: undefined,
+      endAt,
+    }),
+  ).rejects.toThrow('Invalid schedule terms');
+});
+
+test('manual retry keeps Now omitted and accepts the original resolved time after uncertainty', async () => {
+  const requests: Request[] = [];
+  const resolvedAt = '2020-01-01T00:00:00Z';
+  const endAt = '2020-01-02T00:00:00Z';
+  const client = new SwigClient({
+    apiKey: 'secret',
+    network: 'devnet',
+    retryOptions: { maxRetries: 3, retryDelay: 0 },
+    fetch: Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(new Request(input, init));
+        if (requests.length === 1)
+          return Response.json({ message: 'Try again' }, { status: 503 });
+        return Response.json({
+          ...response(),
+          schedule: {
+            ...schedule(),
+            terms: { ...schedule().terms, firstDueAt: resolvedAt, endAt },
+          },
+        });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+  const createArgs = { ...args, firstDueAt: undefined, endAt };
+  await expect(
+    client.paymentSchedules.create(createArgs),
+  ).rejects.toBeInstanceOf(SwigDeveloperSdkError);
+  expect(requests).toHaveLength(1);
+  const replayed = await client.paymentSchedules.create(createArgs);
+  expect(replayed.schedule.terms.firstDueAt).toBe(resolvedAt);
+  expect(requests).toHaveLength(2);
+  const first = await requests[0]?.json();
+  expect(first.terms).not.toHaveProperty('firstDueAt');
+  expect(first.idempotencyKey).toBe(args.idempotencyKey);
+  expect(await requests[1]?.json()).toEqual(first);
+});
+
 test.each(['oneTime', 'monthly'] as const)(
   'rejects a SOL destination that differs from the requested recipient (%s)',
   async (cadence) => {
