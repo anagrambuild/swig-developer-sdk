@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol, TypeAlias, TypeVar, cast
 
 from solders.instruction import CompiledInstruction
-from solders.message import Message, MessageV0
+from solders.message import Message, MessageHeader, MessageV0
 from solders.pubkey import Pubkey
 from solders.signature import Signature
 from solders.transaction import VersionedTransaction
@@ -255,6 +255,10 @@ class _MutableTransaction:
         self.message = message
         self.signatures = list(signatures)
         self.instructions = list(message.instructions)
+        self.account_keys = list(message.account_keys)
+        self.num_readonly_unsigned_accounts = (
+            message.header.num_readonly_unsigned_accounts
+        )
 
     @classmethod
     def from_bytes(cls, value: bytes) -> _MutableTransaction:
@@ -263,12 +267,11 @@ class _MutableTransaction:
 
     def program_id(self, index: int) -> Pubkey:
         instruction = self.instructions[index]
-        account_keys = self.message.account_keys
-        if instruction.program_id_index >= len(account_keys):
+        if instruction.program_id_index >= len(self.account_keys):
             raise ValueError(
                 "Versioned transaction program id is not statically available"
             )
-        return account_keys[instruction.program_id_index]
+        return self.account_keys[instruction.program_id_index]
 
     def instruction_data(self, index: int) -> bytes:
         return bytes(self.instructions[index].data)
@@ -281,22 +284,52 @@ class _MutableTransaction:
             bytes(instruction.accounts),
         )
 
+    def insert_instruction(self, index: int, program_id: Pubkey, data: bytes) -> None:
+        """Insert an instruction that takes no accounts.
+
+        A program id not yet in the message becomes the last static key, read-only
+        and unsigned. Lookup-table indexes follow the static keys, so they move up.
+        """
+        if program_id not in self.account_keys:
+            added = len(self.account_keys)
+            self.instructions = [
+                CompiledInstruction(
+                    instruction.program_id_index,
+                    instruction.data,
+                    bytes(
+                        account + 1 if account >= added else account
+                        for account in instruction.accounts
+                    ),
+                )
+                for instruction in self.instructions
+            ]
+            self.account_keys.append(program_id)
+            self.num_readonly_unsigned_accounts += 1
+        self.instructions.insert(
+            index,
+            CompiledInstruction(self.account_keys.index(program_id), data, b""),
+        )
+
     def serialize(self) -> bytes:
+        header = self.message.header
         if isinstance(self.message, MessageV0):
             message: Message | MessageV0 = MessageV0(
-                self.message.header,
-                self.message.account_keys,
+                MessageHeader(
+                    header.num_required_signatures,
+                    header.num_readonly_signed_accounts,
+                    self.num_readonly_unsigned_accounts,
+                ),
+                self.account_keys,
                 self.message.recent_blockhash,
                 self.instructions,
                 self.message.address_table_lookups,
             )
         else:
-            header = self.message.header
             message = Message.new_with_compiled_instructions(
                 header.num_required_signatures,
                 header.num_readonly_signed_accounts,
-                header.num_readonly_unsigned_accounts,
-                self.message.account_keys,
+                self.num_readonly_unsigned_accounts,
+                self.account_keys,
                 self.message.recent_blockhash,
                 self.instructions,
             )

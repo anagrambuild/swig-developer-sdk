@@ -71,6 +71,40 @@ def invalid(role: SwigRole) -> int:
             False,
         ),
         (
+            """from swig_developer_sdk import (
+    OracleQuote, PreparedTransaction, SwigClient, SwigOracleFailure,
+    SwigOracleQuoteError, attach_oracle_quote, decode_swig_oracle_failure,
+)
+
+async def quote(
+    client: SwigClient, prepared: PreparedTransaction, slot: int
+) -> PreparedTransaction:
+    try:
+        fetched: OracleQuote = await client.oracle.get_quote(
+            swig_config_address="config", writable_accounts=["config", "wallet"],
+        )
+    except SwigOracleQuoteError as error:
+        raise RuntimeError(error.code) from error
+    if not fetched.is_fresh(slot):
+        raise RuntimeError("stale")
+    micro_usd: int = fetched.charge(fetched.prices[0].mint, "1000000")
+    print(micro_usd, fetched.expires_after_slot, fetched.omitted_mints)
+    return attach_oracle_quote(prepared, fetched)
+
+def explain(transaction: str, error: object) -> str | None:
+    failure: SwigOracleFailure | None = decode_swig_oracle_failure(transaction, error)
+    return failure.message if failure is not None else None
+""",
+            True,
+        ),
+        (
+            """from swig_developer_sdk import PreparedTransaction
+def invalid(prepared: PreparedTransaction) -> int:
+    return prepared.oracle_quote.slot
+""",
+            False,
+        ),
+        (
             """from swig_developer_sdk import Ed25519Authority
 invalid: Ed25519Authority = {"ed25519": {"publik_key": "key"}}
 """,
