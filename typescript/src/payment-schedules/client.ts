@@ -37,12 +37,19 @@ export class PaymentSchedulesClient {
       args.cadence === 'oneTime'
         ? undefined
         : codec.amount(args.spendingWindowSlots);
-    const firstDueAt = codec.validateTimestamp(args.firstDueAt);
+    const firstDueAt =
+      args.firstDueAt === undefined
+        ? undefined
+        : codec.validateTimestamp(args.firstDueAt);
     const endAt =
       args.endAt === undefined
         ? undefined
         : codec.validateTimestamp(args.endAt);
-    if (endAt && Date.parse(endAt) <= Date.parse(firstDueAt))
+    if (
+      firstDueAt !== undefined &&
+      endAt &&
+      Date.parse(endAt) <= Date.parse(firstDueAt)
+    )
       throw new Error('endAt must follow firstDueAt');
     let asset: { nativeSol: object } | { token: { mint: string } };
     switch (args.asset.kind) {
@@ -81,7 +88,8 @@ export class PaymentSchedulesClient {
       returned.amountBaseUnits !== args.amountBaseUnits ||
       returned.cadence !== args.cadence ||
       returned.spendingWindowSlots !== args.spendingWindowSlots ||
-      Date.parse(returned.firstDueAt) !== Date.parse(firstDueAt) ||
+      (firstDueAt !== undefined &&
+        Date.parse(returned.firstDueAt) !== Date.parse(firstDueAt)) ||
       (returned.endAt === undefined) !== (endAt === undefined) ||
       (returned.endAt &&
         endAt &&

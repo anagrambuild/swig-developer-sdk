@@ -34,11 +34,14 @@ export type PaymentScheduleTerms = PaymentTiming & {
 };
 export type CreatePaymentScheduleArgs = Omit<
   PaymentScheduleTerms,
-  'network' | 'cadence' | 'spendingWindowSlots'
+  'network' | 'cadence' | 'spendingWindowSlots' | 'firstDueAt'
 > &
   PaymentTiming & {
     network?: Network;
     idempotencyKey: string;
+    /** RFC 3339 timestamp. Omit to start now; the server fixes the due time once.
+     * Payment waits for schedule activation. */
+    firstDueAt?: string;
   };
 export interface PaymentSchedule {
   id: string;
