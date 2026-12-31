@@ -8,7 +8,6 @@ mod api;
 mod config;
 pub mod falcon512;
 mod http;
-pub mod mldsa44;
 mod participants;
 mod paymaster;
 mod ramp;

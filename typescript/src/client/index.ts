@@ -20,7 +20,6 @@ export type {
 } from '../types/index.js';
 export { createX402Payment } from '../x402/index.js';
 export * from './falcon512.js';
-export * from './mldsa44.js';
 export {
   signPreparedSwigTransaction,
   signPreparedSwigTransactions,
